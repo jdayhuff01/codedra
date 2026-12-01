@@ -1,0 +1,137 @@
+// Webview -> extension host request handlers (spec §3b).
+import type { DescriptionsState, HandoffSent, ProjectStatus, RequestEnvelope, RequestMap, RequestPayload, RequestType } from '../shared/protocol';
+import { buildHandoff } from './handoff';
+import { testConnection } from './llm/anthropic';
+import type { IncrementalUpdater } from './scan/incremental';
+import type { ScanService } from './scan/scanService';
+import type { SettingsService } from './settings';
+import { readSnippet } from './source';
+import type { MapReader } from './store/mapReader';
+import type { ProjectRow, Store } from './store/store';
+
+/** Everything that exists only when a folder is open. */
+export interface WorkspaceServices {
+  store: Store;
+  reader: MapReader;
+  project: ProjectRow;
+  scans: ScanService;
+  updater: IncrementalUpdater;
+}
+
+/** Things only the extension (VS Code UI) can do. */
+export interface UiActions {
+  openInEditor(nodeId: string): Promise<void>;
+  setSelection(nodeId: string | null): void;
+  getSelection(): string | null;
+  showRoute(routeId: string): void;
+  /** Opens the map, centred on the current selection. */
+  showMap(): void;
+  /** Opens .flowmap/app-brief.md in the editor. */
+  openBrief(): Promise<void>;
+  /** The Update button: LLM on what's out of date only. */
+  updateDescriptions(): void;
+  descriptionsState(): DescriptionsState;
+  /** Saves the context package and opens Claude Code on it, or copies it to the clipboard (spec screen 7). */
+  sendHandoff(targetId: string, prompt: string): Promise<HandoffSent>;
+  /** Is the `claude` command installed? */
+  claudeAvailable(): Promise<boolean>;
+  /** Starts a scan with these excludes and remembers them for Rescan. */
+  startScan(exclude: string[]): string;
+  rescan(): string;
+}
+
+type Handlers = {
+  [T in RequestType]: (payload: RequestPayload<T>) => Promise<RequestMap[T]['result']> | RequestMap[T]['result'];
+};
+
+export function createRouter(settings: SettingsService, workspace: () => WorkspaceServices | null, ui: UiActions) {
+  const requireWorkspace = (): WorkspaceServices => {
+    const ws = workspace();
+    if (!ws) throw new Error('Open a folder in VS Code first.');
+    return ws;
+  };
+
+  const handlers: Handlers = {
+    'project.getStatus': async (): Promise<ProjectStatus> => {
+      const ws = workspace();
+      const apiKeySet = Boolean(await settings.getApiKey());
+      if (!ws) {
+        return { hasWorkspace: false, workspaceName: null, apiKeySet, hasMap: false, lastScan: null, detectedFrameworks: [] };
+      }
+      const project = ws.store.findProject(ws.project.rootPath) ?? ws.project;
+      return {
+        hasWorkspace: true,
+        workspaceName: project.name,
+        apiKeySet,
+        hasMap: ws.store.countNodes(project.id) > 0,
+        lastScan: ws.store.getLastScan(project.id),
+        detectedFrameworks: project.detectedFrameworks,
+      };
+    },
+
+    'settings.get': () => settings.get(),
+    'settings.save': (payload) => settings.save(payload),
+    'settings.saveApiKey': (payload) => settings.setApiKey(payload.key),
+    'settings.testConnection': async () => {
+      const key = await settings.getApiKey();
+      if (!key) return { ok: false, error: 'No API key saved yet.', models: [] };
+      const { models } = settings.get();
+      return testConnection(key, [models.brief, models.describe]);
+    },
+
+    'scan.preflight': (payload) => requireWorkspace().scans.preflight(payload.exclude),
+    'scan.start': (payload) => ({ scanId: ui.startScan(payload.exclude) }),
+    'scan.rescan': () => ({ scanId: ui.rescan() }),
+    'scan.cancel': (payload) => requireWorkspace().scans.cancel(payload.scanId),
+    'scan.get': (payload) => requireWorkspace().store.getScan(payload.scanId),
+
+    'map.getOverview': () => {
+      const ws = requireWorkspace();
+      return ws.store.getOverview(ws.project.id);
+    },
+    'map.getGraph': (payload) => {
+      const ws = requireWorkspace();
+      return ws.reader.graph(ws.project.id, payload.routeId ?? null, payload.groupId ?? null);
+    },
+    'map.getGroups': () => {
+      const ws = requireWorkspace();
+      return ws.reader.groups(ws.project.id);
+    },
+    'brief.open': () => ui.openBrief(),
+    'descriptions.update': () => ui.updateDescriptions(),
+    'descriptions.getState': () => ui.descriptionsState(),
+
+    'handoff.preview': async (payload) => {
+      const ws = requireWorkspace();
+      const pkg = await buildHandoff(ws.reader, ws.project.rootPath, payload.targetId, payload.prompt);
+      return { markdown: pkg.markdown, characters: pkg.markdown.length };
+    },
+    'handoff.send': (payload) => ui.sendHandoff(payload.targetId, payload.prompt),
+    'handoff.destination': async () => ({ destination: (await ui.claudeAvailable()) ? 'claude_code' : 'clipboard' }),
+    'map.getFlow': (payload) => requireWorkspace().reader.flow(payload.routeId),
+    'map.showRoute': (payload) => ui.showRoute(payload.routeId),
+    'map.showMap': () => ui.showMap(),
+
+    'node.get': (payload) => requireWorkspace().reader.node(payload.nodeId),
+    'node.getSource': async (payload) => {
+      const ws = requireWorkspace();
+      const location = ws.reader.location(payload.nodeId);
+      return location ? readSnippet(ws.project.rootPath, location) : null;
+    },
+    'node.openInEditor': (payload) => ui.openInEditor(payload.nodeId),
+
+    'search.query': (payload) => {
+      const ws = requireWorkspace();
+      return ws.reader.search(ws.project.id, payload.q);
+    },
+
+    'selection.set': (payload) => ui.setSelection(payload.nodeId),
+    'selection.get': () => ({ nodeId: ui.getSelection() }),
+  };
+
+  return async (request: RequestEnvelope): Promise<unknown> => {
+    const handler = handlers[request.type] as ((payload: unknown) => unknown) | undefined;
+    if (!handler) throw new Error(`Unknown request type: ${request.type}`);
+    return handler(request.payload);
+  };
+}

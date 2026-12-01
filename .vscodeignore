@@ -1,0 +1,7 @@
+**
+!dist/**
+!node_modules/node-sqlite3-wasm/**
+!node_modules/web-tree-sitter/**
+!package.json
+!LICENSE
+!media/**

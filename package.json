@@ -1,0 +1,127 @@
+{
+  "name": "flowmap",
+  "displayName": "FlowMap",
+  "description": "An interactive code map of how your backend works, so you stay connected to code your AI agents write.",
+  "version": "0.0.1",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "flowmap.open", "title": "Open Map", "category": "FlowMap", "icon": "$(type-hierarchy)" },
+      { "command": "flowmap.scan", "title": "Scan Workspace", "category": "FlowMap" },
+      { "command": "flowmap.rescan", "title": "Rescan", "category": "FlowMap", "icon": "$(refresh)" },
+      { "command": "flowmap.cancelScan", "title": "Cancel Scan", "category": "FlowMap" },
+      { "command": "flowmap.setApiKey", "title": "Set Anthropic API Key", "category": "FlowMap" },
+      { "command": "flowmap.openAppBrief", "title": "Open App Brief", "category": "FlowMap" },
+      { "command": "flowmap.refreshDescriptions", "title": "Update Descriptions", "category": "FlowMap", "icon": "$(sparkle)" },
+      { "command": "flowmap.revealNode", "title": "Reveal on Map", "category": "FlowMap" },
+      { "command": "flowmap.showRoute", "title": "Show Route on Map", "category": "FlowMap" }
+    ],
+    "menus": {
+      "commandPalette": [
+        { "command": "flowmap.showRoute", "when": "false" },
+        { "command": "flowmap.revealNode", "when": "editorIsOpen" }
+      ],
+      "editor/context": [
+        { "command": "flowmap.revealNode", "when": "resourceScheme == file", "group": "navigation@90" }
+      ],
+      "view/title": [
+        { "command": "flowmap.open", "when": "view == flowmap.routes", "group": "navigation@1" },
+        { "command": "flowmap.refreshDescriptions", "when": "view == flowmap.routes", "group": "navigation@2" },
+        { "command": "flowmap.rescan", "when": "view == flowmap.routes", "group": "navigation@3" }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "flowmap", "title": "FlowMap", "icon": "media/flowmap.svg" }
+      ]
+    },
+    "views": {
+      "flowmap": [
+        { "id": "flowmap.routes", "name": "Routes" },
+        { "id": "flowmap.inspector", "name": "Inspector", "type": "webview" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "flowmap.routes",
+        "contents": "No routes mapped yet.\n[Scan workspace](command:flowmap.scan)\nRoutes appear here after a scan of an Express or FastAPI app."
+      }
+    ],
+    "configuration": {
+      "title": "FlowMap",
+      "properties": {
+        "flowmap.models.brief": {
+          "type": "string",
+          "default": "claude-sonnet-5-5",
+          "enum": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
+          "enumItemLabels": ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5", "Claude Fable 5.2"],
+          "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
+          "description": "Model used to write the app brief."
+        },
+        "flowmap.models.describe": {
+          "type": "string",
+          "default": "claude-haiku-5-5",
+          "enum": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
+          "enumItemLabels": ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5", "Claude Fable 5.2"],
+          "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
+          "description": "Model used to describe each function and flow, and for impact reviews."
+        },
+        "flowmap.descriptionApprovalLimit": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 1,
+          "description": "Ask before updating more than this many function descriptions at once. Leave empty for unlimited."
+        },
+        "flowmap.maxFileSizeKb": {
+          "type": "integer",
+          "default": 512,
+          "minimum": 1,
+          "description": "Source files larger than this are skipped (usually generated or minified code)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "package": "node esbuild.mjs --production && vsce package",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p webview",
+    "test": "vitest run",
+    "map": "esbuild scripts/dump-map.ts --bundle --platform=node --format=cjs --external:web-tree-sitter --outfile=out/dump-map.cjs --log-level=warning && node out/dump-map.cjs",
+    "fetch-grammars": "node scripts/fetch-grammars.mjs",
+    "llm-smoke": "esbuild scripts/llm-smoke.ts --bundle --platform=node --format=cjs --outfile=out/llm-smoke.cjs --log-level=warning && node out/llm-smoke.cjs"
+  },
+  "dependencies": {
+    "node-sqlite3-wasm": "^0.8.61",
+    "web-tree-sitter": "^0.27.2"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "@xyflow/react": "^13.0.3",
+    "elkjs": "^0.12.2",
+    "esbuild": "^0.28.2",
+    "ignore": "^7.0.17",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

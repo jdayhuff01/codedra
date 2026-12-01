@@ -1,0 +1,57 @@
+{
+  "$comment": "What a correct parser map of this app contains (spec §1a, §4a-4c). Anonymous handler keys use the route path as written in their own file, not the full mounted path, so mounting a router somewhere else doesn't rename them.",
+  "frameworks": ["express"],
+  "routes": [
+    { "method": "GET", "path": "/health", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/app.ts#route(GET /health).handler[0]"] },
+    { "method": "POST", "path": "/api/orders", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/middleware/auth.ts#requireAuth", "src/middleware/validate.ts#validateOrder", "src/routes/orders.ts#route(POST /).handler[2]"] },
+    { "method": "GET", "path": "/api/orders/:id", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/middleware/auth.ts#requireAuth", "src/routes/orders.ts#getOrderHandler"] },
+    { "method": "POST", "path": "/api/orders/:id/cancel", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/middleware/auth.ts#requireAuth", "src/routes/orders.ts#cancelOrderHandler"] },
+    { "method": "GET", "path": "/api/users/me", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/middleware/auth.ts#requireAuth", "src/routes/users.ts#route(GET /me).handler[1]"] },
+    { "method": "GET", "path": "/api/members/me", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/middleware/auth.ts#requireAuth", "src/routes/users.ts#route(GET /me).handler[1]"] },
+    { "method": "GET", "path": "/api/categories/tree", "resolved": true, "chain": ["src/middleware/logging.ts#requestLogger", "src/routes/categories.ts#getCategoryTree"] },
+    { "method": "GET", "path": "/{?}/legacy/status", "resolved": false, "chain": ["src/middleware/logging.ts#requestLogger", "src/routes/legacy.ts#route(GET /status).handler[0]"] }
+  ],
+  "calls": [
+    ["src/routes/orders.ts#route(POST /).handler[2]", "src/services/orderService.ts#OrderService.createOrder"],
+    ["src/routes/orders.ts#getOrderHandler", "src/services/orderService.ts#OrderService.getOrder"],
+    ["src/routes/orders.ts#cancelOrderHandler", "src/services/orderService.ts#OrderService.cancelOrder"],
+    ["src/services/orderService.ts#OrderService.createOrder", "src/services/orderService.ts#OrderService.calculateTotals"],
+    ["src/services/orderService.ts#OrderService.createOrder", "src/services/paymentService.ts#PaymentService.charge"],
+    ["src/services/orderService.ts#OrderService.createOrder", "src/db/orderRepository.ts#OrderRepository.save"],
+    ["src/services/orderService.ts#OrderService.createOrder", "ext:bull"],
+    ["src/services/orderService.ts#OrderService.getOrder", "src/db/orderRepository.ts#OrderRepository.findById"],
+    ["src/services/orderService.ts#OrderService.cancelOrder", "src/db/orderRepository.ts#OrderRepository.findById"],
+    ["src/services/orderService.ts#OrderService.cancelOrder", "src/services/paymentService.ts#PaymentService.refund"],
+    ["src/services/orderService.ts#OrderService.cancelOrder", "src/db/orderRepository.ts#OrderRepository.markCancelled"],
+    ["src/services/paymentService.ts#PaymentService.charge", "ext:stripe"],
+    ["src/services/paymentService.ts#PaymentService.refund", "ext:stripe"],
+    ["src/db/orderRepository.ts#OrderRepository.save", "db:prisma.order"],
+    ["src/db/orderRepository.ts#OrderRepository.findById", "db:prisma.order"],
+    ["src/db/orderRepository.ts#OrderRepository.markCancelled", "db:prisma.order"],
+    ["src/routes/users.ts#route(GET /me).handler[1]", "src/services/usersService.ts#usersService.getUser"],
+    ["src/services/usersService.ts#usersService.getUser", "db:prisma.user"],
+    ["src/middleware/auth.ts#requireAuth", "src/lib/tokens.ts#verifyToken"],
+    ["src/routes/categories.ts#getCategoryTree", "src/db/categoryRepository.ts#categoryRepository.findAll"],
+    ["src/routes/categories.ts#getCategoryTree", "src/lib/categoryTree.ts#buildTree"],
+    ["src/db/categoryRepository.ts#categoryRepository.findAll", "db:prisma.category"],
+    ["src/lib/categoryTree.ts#buildTree", "src/lib/categoryTree.ts#walkCategory"],
+    ["src/lib/categoryTree.ts#walkCategory", "src/lib/categoryTree.ts#visitChildren"],
+    ["src/lib/categoryTree.ts#walkCategory", "src/lib/categoryTree.ts#countDescendants"],
+    ["src/lib/categoryTree.ts#visitChildren", "src/lib/categoryTree.ts#walkCategory"],
+    ["src/lib/categoryTree.ts#countDescendants", "src/lib/categoryTree.ts#countDescendants"],
+    ["src/server.ts#<module>", "src/jobs/emailQueue.ts#startEmailWorker"],
+    ["src/jobs/emailQueue.ts#startEmailWorker", "ext:bull"],
+    ["src/jobs/emailQueue.ts#startEmailWorker", "src/jobs/emailQueue.ts#startEmailWorker/emailQueue.process.arg[0]"],
+    ["src/jobs/emailQueue.ts#startEmailWorker/emailQueue.process.arg[0]", "src/lib/mailer.ts#sendEmail"]
+  ],
+  "fireAndForget": [
+    ["src/services/orderService.ts#OrderService.createOrder", "ext:bull"]
+  ],
+  "sccs": [
+    ["src/lib/categoryTree.ts#visitChildren", "src/lib/categoryTree.ts#walkCategory"],
+    ["src/lib/categoryTree.ts#countDescendants"]
+  ],
+  "unresolved": [
+    { "file": "src/app.ts", "reason": "dynamic_route_prefix", "text": "`/${process.env.API_VERSION}/legacy`" }
+  ]
+}

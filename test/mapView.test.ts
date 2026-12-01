@@ -1,0 +1,132 @@
+// The data behind the map, Inspector and routes list, and the map layout, on the Express fixture.
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { MapNode } from '../src/shared/protocol';
+import { readSnippet } from '../src/host/source';
+import { MapReader } from '../src/host/store/mapReader';
+import { Store } from '../src/host/store/store';
+import { connected, isLit, layout, partitions, visibleGraph } from '../webview/src/map/graph';
+import { FIXTURES, scanInto } from './helpers';
+
+const root = path.join(FIXTURES, 'express-app');
+let dir: string;
+let store: Store;
+let reader: MapReader;
+let projectId: string;
+
+beforeAll(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-view-'));
+  store = new Store(path.join(dir, 'flowmap.db'));
+  projectId = store.getOrCreateProject(root, 'express-app').id;
+  await scanInto(store, projectId, root, ['express']);
+  reader = new MapReader(store.sql);
+});
+
+afterAll(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const byName = (nodes: MapNode[], name: string) => nodes.find((n) => n.name === name)!;
+const routeId = (name: string) => byName(reader.graph(projectId, null).nodes, name).id;
+
+describe('MapReader', () => {
+  it('returns the whole map, or just one route’s flow', () => {
+    const all = reader.graph(projectId, null);
+    const flow = reader.graph(projectId, routeId('POST /api/orders'));
+    expect(flow.nodes.length).toBeLessThan(all.nodes.length);
+    expect(flow.nodes.map((n) => n.name).sort()).toEqual(
+      [
+        'POST /api/orders', 'requestLogger', 'requireAuth', 'verifyToken', 'validateOrder', 'POST / handler',
+        'OrderService.createOrder', 'OrderService.calculateTotals', 'PaymentService.charge', 'stripe',
+        'OrderRepository.save', 'prisma.order', 'bull',
+      ].sort(),
+    );
+    const legacy = byName(all.nodes, 'GET /{?}/legacy/status');
+    expect(legacy).toMatchObject({ routePathResolved: false, unresolvedCount: 1 });
+  });
+
+  it('returns a flow’s ordered steps', () => {
+    const flow = reader.flow(routeId('GET /api/orders/:id'))!;
+    expect(flow.steps.map((s) => `${s.depth}:${s.toName}`)).toEqual([
+      '0:requestLogger',
+      '0:requireAuth',
+      '1:verifyToken',
+      '0:getOrderHandler',
+      '1:OrderService.getOrder',
+      '2:OrderRepository.findById',
+      '3:prisma.order',
+    ]);
+  });
+
+  it('returns a node with its callers, callees, flows and cycle group', () => {
+    const all = reader.graph(projectId, null);
+    const detail = reader.node(byName(all.nodes, 'walkCategory').id)!;
+    expect(detail.callers.map((c) => c.name).sort()).toEqual(['buildTree', 'visitChildren']);
+    expect(detail.callees.map((c) => c.name)).toEqual(['visitChildren', 'countDescendants']);
+    expect(detail.cycleMembers.map((m) => m.name)).toEqual(['visitChildren']);
+    expect(detail.flows.map((f) => f.name)).toEqual(['GET /api/categories/tree']);
+    const charge = reader.node(byName(all.nodes, 'PaymentService.charge').id)!;
+    expect(charge.node.params).toEqual([
+      { name: 'amountCents', type: 'number' },
+      { name: 'paymentMethodId', type: 'string' },
+    ]);
+    expect(charge.callees[0]).toMatchObject({ name: 'stripe', kind: 'external' });
+  });
+
+  it('finds the node at an editor position, and searches by name and path', () => {
+    const id = reader.nodeAt(projectId, 'src/services/orderService.ts', 25);
+    expect(reader.node(id!)!.node.name).toBe('OrderService.createOrder');
+    expect(reader.search(projectId, 'charge').map((h) => h.name)).toContain('PaymentService.charge');
+    expect(reader.search(projectId, '/api/members').map((h) => h.name)).toEqual(['GET /api/members/me']);
+    expect(reader.search(projectId, '%')).toEqual([]);
+  });
+
+  it('reads a node’s code fresh from disk', async () => {
+    const all = reader.graph(projectId, null);
+    const snippet = await readSnippet(root, reader.location(byName(all.nodes, 'verifyToken').id)!);
+    expect(snippet).toMatchObject({ filePath: 'src/lib/tokens.ts', upToDate: true });
+    expect(snippet!.code).toMatch(/^export function verifyToken/);
+    expect(await readSnippet(root, { filePath: '../outside.ts', startLine: 1, endLine: 2, contentHash: null })).toBeNull();
+  });
+});
+
+describe('map layout', () => {
+  it('hides functions no route reaches, unless asked', () => {
+    const graph = reader.graph(projectId, null);
+    const visible = visibleGraph(graph, false);
+    // Only the email worker (started from server.ts, not from a route) is hidden.
+    expect(visible.hidden).toBe(4);
+    expect(visible.nodes.some((n) => n.name === 'sendEmail')).toBe(false);
+    expect(visibleGraph(graph, true).hidden).toBe(0);
+  });
+
+  it('keeps every forward arrow pointing right, and places routes first', async () => {
+    const graph = reader.graph(projectId, null);
+    const part = partitions(graph.nodes, graph.edges);
+    for (const e of graph.edges) if (!e.isBackEdge) expect(part.get(e.to)!).toBeGreaterThanOrEqual(part.get(e.from)!);
+    const positions = await layout(graph.nodes, graph.edges);
+    expect(positions.size).toBe(graph.nodes.length);
+    const route = positions.get(byName(graph.nodes, 'POST /api/orders').id)!;
+    const service = positions.get(byName(graph.nodes, 'OrderService.createOrder').id)!;
+    const db = positions.get(byName(graph.nodes, 'prisma.order').id)!;
+    expect(route.x).toBeLessThan(service.x);
+    expect(service.x).toBeLessThan(db.x);
+  });
+
+  it('highlights everything upstream and downstream of a selection', () => {
+    const graph = reader.graph(projectId, null);
+    const h = connected(byName(graph.nodes, 'PaymentService.charge').id, graph.edges);
+    const names = graph.nodes.filter((n) => h.nodes.has(n.id)).map((n) => n.name);
+    expect(names).toEqual(expect.arrayContaining(['stripe', 'OrderService.createOrder', 'POST / handler', 'POST /api/orders']));
+    expect(names).not.toContain('OrderRepository.save');
+    // Only arrows on a path through the selection light up: requireAuth isn't on one.
+    const name = (id: string) => graph.nodes.find((n) => n.id === id)!.name;
+    const litEdges = graph.edges.filter((e) => isLit(e, h)).map((e) => `${name(e.from)} -> ${name(e.to)}`);
+    expect(litEdges).toContain('POST / handler -> OrderService.createOrder');
+    expect(litEdges).toContain('PaymentService.charge -> stripe');
+    expect(litEdges).not.toContain('POST /api/orders -> requireAuth');
+  });
+});

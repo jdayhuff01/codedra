@@ -1,0 +1,486 @@
+// Extension entry point: wires the store, services, commands, the map panel, the Inspector, the
+// routes list and the status bar together.
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import type { DescriptionsState, EventMap, EventType, ScanStage, Screen } from './shared/protocol';
+import { agentPrompt, buildHandoff, saveHandoff } from './host/handoff';
+import { InspectorViewProvider } from './host/inspectorView';
+import { FlowMapPanel, type ShowOptions } from './host/panel';
+import { Parsers } from './host/parser/treeSitter';
+import type { DefinitionLookup } from './host/resolve/callResolver';
+import { RoutesTreeProvider } from './host/routesTree';
+import { createRouter, type UiActions, type WorkspaceServices } from './host/router';
+import { IncrementalUpdater } from './host/scan/incremental';
+import type { ParseCache } from './host/scan/parserMap';
+import { ScanService } from './host/scan/scanService';
+import { SettingsService } from './host/settings';
+import { FlowMapStatusBar } from './host/statusBar';
+import { BRIEF_PATH } from './host/llm/briefAgent';
+import { LlmClient } from './host/llm/client';
+import { LlmStore } from './host/store/llmStore';
+import { MapReader } from './host/store/mapReader';
+import { Store } from './host/store/store';
+import { broadcast } from './host/webviews';
+
+const LAST_EXCLUDE_KEY = 'flowmap.lastExclude';
+const DB_FILE = 'flowmap.db';
+
+let workspace: WorkspaceServices | null = null;
+let parsers: Promise<Parsers> | null = null;
+
+export function activate(context: vscode.ExtensionContext): void {
+  const settings = new SettingsService(context.secrets);
+  const statusBar = new FlowMapStatusBar();
+  let selection: string | null = null;
+  let scanning = false;
+  let updating = false;
+  /** The Update button's LLM run. */
+  const describing: { running: boolean; detail: string | null } = { running: false, detail: null };
+
+  const hooks: WorkspaceHooks = {
+    emit,
+    excludes: () => context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, []),
+    confirm: async (count) => {
+      const choice = await vscode.window.showInformationMessage(
+        `FlowMap: ${count} descriptions need updating after your changes (your limit is ${settings.approvalLimit()}). Update them now?`,
+        'Update',
+        'Not now',
+      );
+      return choice === 'Update';
+    },
+    onUpdaterState: (state) => {
+      updating = state === 'updating';
+      refreshStatus();
+    },
+    onUpdaterError: (err) => {
+      void vscode.window.showWarningMessage(`FlowMap couldn't finish updating the map: ${err instanceof Error ? err.message : String(err)}`);
+    },
+    onUpdaterProgress: (stage, done, total) => {
+      describing.detail = stageText(stage, done, total);
+      broadcastDescriptionsState();
+    },
+  };
+  const ws = (): WorkspaceServices | null => workspace ?? openWorkspace(context, settings, hooks);
+  const requireWs = (): WorkspaceServices => {
+    const w = ws();
+    if (!w) throw new Error('Open a folder in VS Code first.');
+    return w;
+  };
+  /**
+   * The workspace, but only if it already has a database. The status bar and routes list use this at
+   * startup, so opening a folder that was never mapped doesn't create a database for it.
+   */
+  const existingWs = (): WorkspaceServices | null =>
+    workspace ?? (context.storageUri && existsSync(path.join(context.storageUri.fsPath, DB_FILE)) ? ws() : null);
+
+  const routesTree = new RoutesTreeProvider(() => {
+    const w = existingWs();
+    return w ? { routes: w.store.getOverview(w.project.id).routes, groups: w.reader.groups(w.project.id).groups } : null;
+  });
+  const routesView = vscode.window.createTreeView(RoutesTreeProvider.viewId, { treeDataProvider: routesTree, showCollapseAll: true });
+
+  const refreshStatus = () => {
+    const folderOpen = Boolean(vscode.workspace.workspaceFolders?.[0]);
+    const w = existingWs();
+    if (!folderOpen) statusBar.update(null);
+    else if (!w) statusBar.update({ scanning, hasMap: false, stale: 0 });
+    else {
+      statusBar.update({
+        scanning,
+        updating,
+        describing: describing.running,
+        hasMap: w.store.countNodes(w.project.id) > 0,
+        stale: w.reader.staleCount(w.project.id),
+      });
+    }
+  };
+
+  const descriptionsState = (): DescriptionsState => {
+    const w = existingWs();
+    return { outdated: w ? w.reader.staleCount(w.project.id) : 0, running: describing.running || scanning, detail: describing.detail };
+  };
+  const broadcastDescriptionsState = () => broadcast('descriptions.state', descriptionsState());
+
+  /** Scan events go to every webview, and refresh the routes list and status bar when a scan ends. */
+  function emit<T extends EventType>(type: T, payload: EventMap[T]): void {
+    broadcast(type, payload);
+    if (type === 'map.updated') {
+      routesTree.refresh();
+      refreshStatus();
+      broadcastDescriptionsState();
+    }
+    if (type === 'scan.completed' || type === 'scan.failed') {
+      scanning = false;
+      routesTree.refresh();
+      refreshStatus();
+      broadcastDescriptionsState();
+    }
+  }
+
+  /**
+   * The Update button: brings the structure up to date, then runs the LLM on what's out of date only
+   * (new and changed functions, flagged neighbours and flows, ungrouped routes). Never runs on its own.
+   */
+  const updateDescriptions = async (): Promise<void> => {
+    const w = existingWs();
+    if (!w || w.store.countNodes(w.project.id) === 0) {
+      void vscode.window.showInformationMessage('FlowMap: there is no map yet. Scan the workspace first.');
+      return;
+    }
+    if (describing.running || scanning) return;
+    if (!(await settings.getApiKey())) {
+      const choice = await vscode.window.showInformationMessage('FlowMap: descriptions need an Anthropic API key.', 'Set API key');
+      if (choice) show('setup');
+      return;
+    }
+    describing.running = true;
+    describing.detail = 'Starting…';
+    broadcastDescriptionsState();
+    refreshStatus();
+    try {
+      await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'FlowMap: updating descriptions', cancellable: true },
+        async (progress, token) => {
+          token.onCancellationRequested(() => w.updater.cancel());
+          const report = setInterval(() => describing.detail && progress.report({ message: describing.detail }), 500);
+          try {
+            const result = await w.updater.updateDescriptions();
+            const llm = result?.llm;
+            if (llm?.skipped === 'declined') return;
+            const parts = [
+              llm?.described ? `${llm.described} described` : '',
+              llm?.keptByReview ? `${llm.keptByReview} checked and still accurate` : '',
+              llm?.flowsSummarized ? `${llm.flowsSummarized} flow summaries` : '',
+            ].filter(Boolean);
+            void vscode.window.showInformationMessage(parts.length ? `FlowMap: ${parts.join(', ')}.` : 'FlowMap: everything was already up to date.');
+          } finally {
+            clearInterval(report);
+          }
+        },
+      );
+    } catch (err) {
+      hooks.onUpdaterError(err);
+    } finally {
+      describing.running = false;
+      describing.detail = null;
+      broadcastDescriptionsState();
+      refreshStatus();
+    }
+  };
+
+  const show = (screen: Screen, options?: ShowOptions) => FlowMapPanel.show(context.extensionUri, router, screen, options);
+
+  const ui: UiActions = {
+    openInEditor: (nodeId) => openInEditor(requireWs(), nodeId),
+    setSelection: (nodeId) => {
+      selection = nodeId;
+      broadcast('selection.changed', { nodeId });
+      const item = nodeId ? routesTree.itemFor(nodeId) : undefined;
+      if (item && routesView.visible) void routesView.reveal(item, { select: true, focus: false });
+      if (nodeId) inspector.reveal();
+    },
+    getSelection: () => selection,
+    showRoute: (routeId) => {
+      show('map', { routeId });
+      ui.setSelection(routeId);
+    },
+    showMap: () => {
+      show('map');
+      // An already-open map centres on the selection when it hears about it again.
+      if (selection) broadcast('selection.changed', { nodeId: selection });
+    },
+    openBrief: async () => {
+      const w = requireWs();
+      const uri = vscode.Uri.file(path.join(w.project.rootPath, BRIEF_PATH));
+      try {
+        await vscode.window.showTextDocument(uri, { preview: false });
+      } catch {
+        void vscode.window.showInformationMessage('FlowMap: there is no app brief yet. It is written during a scan when an API key is set.');
+      }
+    },
+    startScan: (exclude) => {
+      const w = requireWs();
+      // A full scan covers everything an update in progress would do.
+      w.updater.cancel();
+      void context.workspaceState.update(LAST_EXCLUDE_KEY, exclude);
+      const scanId = w.scans.start(exclude);
+      scanning = true;
+      refreshStatus();
+      broadcastDescriptionsState();
+      return scanId;
+    },
+    rescan: () => ui.startScan(context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, [])),
+    updateDescriptions: () => void updateDescriptions(),
+    descriptionsState,
+    claudeAvailable,
+    sendHandoff: async (targetId, prompt) => {
+      const w = requireWs();
+      if (!prompt.trim()) throw new Error('Describe the change you want first.');
+      const root = w.project.rootPath;
+      const pkg = await buildHandoff(w.reader, root, targetId, prompt);
+      const destination = (await claudeAvailable()) ? 'claude_code' : 'clipboard';
+      const filePath = await saveHandoff(w.store.sql, w.project.id, root, targetId, prompt, pkg, destination);
+      if (destination === 'claude_code') {
+        // Interactive, so the user can watch and steer it. The prompt points at the package file.
+        const terminal = vscode.window.createTerminal({ name: `Claude Code: ${pkg.title}`.slice(0, 60), cwd: root });
+        terminal.show();
+        terminal.sendText(`claude "${agentPrompt(filePath)}"`);
+      } else {
+        await vscode.env.clipboard.writeText(pkg.markdown);
+        void vscode.window
+          .showInformationMessage(
+            `FlowMap: Claude Code isn't installed, so the request and its context were copied to the clipboard (also saved to ${filePath}). Paste it into your coding agent.`,
+            'Open file',
+          )
+          .then((choice) => {
+            if (choice) void vscode.window.showTextDocument(vscode.Uri.file(path.join(root, filePath)));
+          });
+      }
+      return { destination, filePath };
+    },
+  };
+
+  const router = createRouter(settings, ws, ui);
+  const inspector = new InspectorViewProvider(context.extensionUri, router);
+
+  const hasMap = () => {
+    const w = existingWs();
+    return Boolean(w && w.store.countNodes(w.project.id) > 0);
+  };
+
+  context.subscriptions.push(
+    statusBar,
+    routesView,
+    vscode.window.registerWebviewViewProvider(InspectorViewProvider.viewId, inspector, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.commands.registerCommand('flowmap.open', () => show(hasMap() ? 'map' : 'welcome')),
+    vscode.commands.registerCommand('flowmap.scan', async () => show((await settings.getApiKey()) ? 'preflight' : 'setup')),
+    vscode.commands.registerCommand('flowmap.rescan', () => {
+      const scanId = ui.rescan();
+      show('progress', { scanId });
+    }),
+    vscode.commands.registerCommand('flowmap.cancelScan', () => {
+      const w = ws();
+      const id = w?.scans.activeScanId;
+      if (w && id) w.scans.cancel(id);
+      else void vscode.window.showInformationMessage('FlowMap: no scan is running.');
+    }),
+    vscode.commands.registerCommand('flowmap.setApiKey', () => show('setup')),
+    vscode.commands.registerCommand('flowmap.openAppBrief', () => ui.openBrief()),
+    vscode.commands.registerCommand('flowmap.refreshDescriptions', () => updateDescriptions()),
+    vscode.commands.registerCommand('flowmap.showRoute', (routeId: string) => ui.showRoute(routeId)),
+    vscode.commands.registerCommand('flowmap.revealNode', () => {
+      const w = requireWs();
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) return;
+      const rel = path.relative(w.project.rootPath, editor.document.uri.fsPath).split(path.sep).join('/');
+      const nodeId = w.reader.nodeAt(w.project.id, rel, editor.selection.active.line + 1);
+      if (!nodeId) {
+        void vscode.window.showInformationMessage("FlowMap: nothing here is on the map. If you've just written it, rescan.");
+        return;
+      }
+      show('map');
+      ui.setSelection(nodeId);
+    }),
+    { dispose: closeWorkspace },
+  );
+
+  // Keep the map current as files change (spec §5). Events in dependency and build folders are
+  // dropped here; everything else goes through the indexer's excludes and .gitignore.
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (folder && folder.uri.scheme === 'file') {
+    const onSource = (uri: vscode.Uri) => {
+      if (IGNORED_PATH.test(uri.fsPath.split(path.sep).join('/'))) return;
+      existingWs()?.updater.notify();
+    };
+    const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py}'));
+    const brief = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, BRIEF_PATH));
+    let briefTimer: ReturnType<typeof setTimeout> | null = null;
+    const onBrief = () => {
+      if (briefTimer) clearTimeout(briefTimer);
+      briefTimer = setTimeout(async () => {
+        const n = (await existingWs()?.updater.briefChanged()) ?? 0;
+        if (n > 0) {
+          const choice = await vscode.window.showInformationMessage(
+            `FlowMap: the app brief changed, so ${n} descriptions may be out of date. Update them now?`,
+            'Update',
+            'Later',
+          );
+          if (choice === 'Update') void updateDescriptions();
+        }
+      }, 1500);
+    };
+    context.subscriptions.push(
+      sources,
+      sources.onDidChange(onSource),
+      sources.onDidCreate(onSource),
+      sources.onDidDelete(onSource),
+      brief,
+      brief.onDidChange(onBrief),
+      brief.onDidCreate(onBrief),
+    );
+  }
+
+  routesTree.refresh();
+  refreshStatus();
+}
+
+let claudeFound = false;
+
+/**
+ * Is the `claude` command on the PATH? Asked on each hand-off until it's found (the user may install it
+ * while VS Code is open), then remembered.
+ */
+function claudeAvailable(): Promise<boolean> {
+  if (claudeFound) return Promise.resolve(true);
+  const finder = process.platform === 'win32' ? 'where' : 'which';
+  return new Promise((resolve) => {
+    execFile(finder, ['claude'], { timeout: 5000, windowsHide: true }, (err, stdout) => {
+      claudeFound = !err && stdout.trim().length > 0;
+      resolve(claudeFound);
+    });
+  });
+}
+
+/** Paths whose changes never affect the map. */
+const IGNORED_PATH = /\/(node_modules|\.git|\.venv|venv|__pycache__|site-packages|dist|build|out|\.next|\.nuxt|\.expo|coverage|\.flowmap)\//;
+
+interface WorkspaceHooks {
+  emit: <T extends EventType>(type: T, payload: EventMap[T]) => void;
+  excludes: () => string[];
+  confirm: (count: number) => Promise<boolean>;
+  onUpdaterState: (state: 'updating' | 'idle') => void;
+  onUpdaterError: (err: unknown) => void;
+  onUpdaterProgress: (stage: ScanStage, done: number, total: number) => void;
+}
+
+function stageText(stage: ScanStage, done: number, total: number): string {
+  const count = total > 0 ? ` ${done} of ${total}` : '';
+  switch (stage) {
+    case 'brief':
+      return 'Writing the app brief…';
+    case 'gap_fill':
+      return `Linking calls the parser couldn't follow${count}…`;
+    case 'reviewing':
+      return 'Checking what the changes affect…';
+    case 'describing':
+      return `Describing${count}…`;
+    case 'grouping':
+      return 'Grouping features…';
+    default:
+      return 'Working…';
+  }
+}
+
+export function deactivate(): void {
+  closeWorkspace();
+}
+
+/** Opens the database for the first workspace folder. Returns null when no folder is open. */
+function openWorkspace(context: vscode.ExtensionContext, settings: SettingsService, hooks: WorkspaceHooks): WorkspaceServices | null {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder || folder.uri.scheme !== 'file' || !context.storageUri) return null;
+
+  const storageDir = context.storageUri.fsPath;
+  mkdirSync(storageDir, { recursive: true });
+  const store = new Store(path.join(storageDir, DB_FILE));
+  const rootPath = folder.uri.fsPath;
+  const project = store.getOrCreateProject(rootPath, folder.name);
+  store.failInterruptedScans(project.id);
+  const reader = new MapReader(store.sql);
+  const llmStore = new LlmStore(store.sql);
+  // Parsed files, shared by full scans and updates, so a save re-parses only the files that changed.
+  const cache: ParseCache = new Map();
+  const loadParsers = () => (parsers ??= Parsers.load(vscode.Uri.joinPath(context.extensionUri, 'dist', 'grammars').fsPath));
+  const llmSetup = async () => {
+    const apiKey = await settings.getApiKey();
+    return apiKey ? { transport: LlmClient.anthropicTransport(apiKey), models: settings.get().models } : null;
+  };
+
+  const scans = new ScanService({
+    store,
+    project,
+    emit: hooks.emit,
+    maxFileSizeBytes: () => settings.maxFileSizeBytes(),
+    loadParsers,
+    definitionLookup: () => definitionLookup(rootPath),
+    llmStore,
+    reader,
+    llmSetup,
+    cache,
+  });
+  const updater = new IncrementalUpdater({
+    store,
+    llmStore,
+    reader,
+    project,
+    cache,
+    emit: hooks.emit,
+    loadParsers,
+    maxFileSizeBytes: () => settings.maxFileSizeBytes(),
+    excludes: hooks.excludes,
+    llmSetup,
+    approvalLimit: () => settings.approvalLimit(),
+    confirm: hooks.confirm,
+    fullScanRunning: () => scans.activeScanId !== null,
+    definitionLookup: () => definitionLookup(rootPath),
+    onState: hooks.onUpdaterState,
+    onError: hooks.onUpdaterError,
+    onProgress: hooks.onUpdaterProgress,
+  });
+  workspace = { store, reader, project, scans, updater };
+  return workspace;
+}
+
+function closeWorkspace(): void {
+  workspace?.updater.dispose();
+  workspace?.store.close();
+  workspace = null;
+}
+
+/** Opens a node's code beside the map, with its lines selected and scrolled into view. */
+async function openInEditor(w: WorkspaceServices, nodeId: string): Promise<void> {
+  const location = w.reader.location(nodeId);
+  if (!location) throw new Error("This box isn't code in the workspace (it's a database or an external service).");
+  const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(w.project.rootPath, location.filePath)));
+  const last = Math.min(location.endLine, document.lineCount) - 1;
+  const range = new vscode.Range(location.startLine - 1, 0, last, document.lineAt(Math.max(0, last)).text.length);
+  const editor = await vscode.window.showTextDocument(document, {
+    viewColumn: vscode.ViewColumn.Beside,
+    selection: new vscode.Range(range.start, range.start),
+    preview: true,
+  });
+  editor.revealRange(range, vscode.TextEditorRevealType.AtTop);
+}
+
+const LOOKUP_TIMEOUT_MS = 4000;
+const LOOKUP_BUDGET_MS = 30_000;
+
+/**
+ * Asks VS Code's definition provider where one call goes (spec §4b step 5). Works for TypeScript out
+ * of the box and for Python with a Python language server. Each lookup has a timeout, and the scan
+ * spends at most 30 seconds on them, so a slow or missing language server can't stall it.
+ */
+function definitionLookup(rootPath: string): DefinitionLookup {
+  let deadline: number | null = null;
+  return async (file, line, column) => {
+    deadline ??= Date.now() + LOOKUP_BUDGET_MS;
+    if (Date.now() > deadline) return null;
+    const uri = vscode.Uri.file(path.join(rootPath, file));
+    const request = vscode.commands.executeCommand<(vscode.Location | vscode.LocationLink)[] | undefined>(
+      'vscode.executeDefinitionProvider',
+      uri,
+      new vscode.Position(line - 1, column),
+    );
+    const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), LOOKUP_TIMEOUT_MS));
+    const results = await Promise.race([request, timeout]);
+    const first = results?.[0];
+    if (!first) return null;
+    const targetUri = 'targetUri' in first ? first.targetUri : first.uri;
+    const range = 'targetUri' in first ? first.targetSelectionRange ?? first.targetRange : first.range;
+    const rel = path.relative(rootPath, targetUri.fsPath).split(path.sep).join('/');
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return null; // outside the workspace (node_modules, stdlib)
+    return { file: rel, line: range.start.line + 1 };
+  };
+}
