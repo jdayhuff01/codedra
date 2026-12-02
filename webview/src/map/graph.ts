@@ -1,7 +1,7 @@
 // Map graph logic with no DOM: which nodes to show, ELK layout, and the highlight sets for a selection.
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
-import type { MapEdge, MapGraph, MapNode } from '../../../src/shared/protocol';
-import { nodeSize } from './kinds';
+import type { GroupsOverview, MapEdge, MapGraph, MapNode } from '../../../src/shared/protocol';
+import { isFrontendKind, nodeSize } from './kinds';
 
 export interface Positioned {
   x: number;
@@ -22,7 +22,11 @@ export interface VisibleGraph {
  * calls or is called by something). Functions nothing reaches, such as migrations or validators the
  * framework calls, are hidden unless `showAll` is on: otherwise they pile up in one long column.
  */
-export function visibleGraph(graph: MapGraph, showAll: boolean): VisibleGraph {
+export function visibleGraph(graph: MapGraph, showAll: boolean, screenLinks = false): VisibleGraph {
+  if (graph.screenView) {
+    // Screens view: everything, with screen-to-screen links only when asked for.
+    return { nodes: graph.nodes, edges: screenLinks ? graph.edges : graph.edges.filter((e) => e.kind !== 'navigates'), hidden: 0 };
+  }
   if (showAll || graph.routeId || graph.groupId) return { nodes: graph.nodes, edges: graph.edges, hidden: 0 };
   const out = adjacency(graph.edges);
   const routes = graph.nodes.filter((n) => n.kind === 'route').map((n) => n.id);
@@ -48,7 +52,26 @@ export function visibleGraph(graph: MapGraph, showAll: boolean): VisibleGraph {
  */
 export function partitions(nodes: readonly MapNode[], edges: readonly MapEdge[]): Map<string, number> {
   const part = new Map(nodes.map((n) => [n.id, n.layer]));
-  const forward = edges.filter((e) => !e.isBackEdge && e.from !== e.to && part.has(e.from) && part.has(e.to));
+  const usable = edges.filter((e) => e.kind !== 'navigates' && !e.isBackEdge && e.from !== e.to);
+  // With screens on the map: screens, then components (nested ones further right), then the backend.
+  const front = nodes.filter((n) => isFrontendKind(n.kind) && n.kind !== 'missing');
+  if (front.length) {
+    const frontIds = new Set(front.map((n) => n.id));
+    const renders = usable.filter((e) => frontIds.has(e.from) && frontIds.has(e.to));
+    for (let pass = 0; pass < front.length; pass++) {
+      let changed = false;
+      for (const e of renders) {
+        if (part.get(e.to)! <= part.get(e.from)!) {
+          part.set(e.to, part.get(e.from)! + 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+    const offset = Math.max(...front.map((n) => part.get(n.id)!)) + 1;
+    for (const n of nodes) if (!frontIds.has(n.id)) part.set(n.id, n.kind === 'missing' ? offset : n.layer + offset);
+  }
+  const forward = usable.filter((e) => part.has(e.from) && part.has(e.to));
   for (let pass = 0; pass < nodes.length; pass++) {
     let changed = false;
     for (const e of forward) {
@@ -67,9 +90,15 @@ const elk = new ELK();
 
 export async function layout(nodes: readonly MapNode[], edges: readonly MapEdge[]): Promise<Map<string, Positioned>> {
   const part = partitions(nodes, edges);
+  // With screens, every column should line up across the whole map: screens, components, routes.
+  // ELK otherwise lays out each unconnected cluster (e.g. Login and its auth routes) on its own.
+  const together = nodes.some((n) => isFrontendKind(n.kind));
   return layoutBoxes(
     nodes.map((n) => ({ id: n.id, ...nodeSize(n), partition: part.get(n.id) ?? n.layer })),
-    [...edges].filter((e) => !e.isBackEdge).sort((a, b) => a.seq - b.seq),
+    // Screen links can point any way: they're drawn over the layout, not part of it.
+    [...edges].filter((e) => !e.isBackEdge && e.kind !== 'navigates').sort((a, b) => a.seq - b.seq),
+    undefined,
+    together,
   );
 }
 
@@ -78,6 +107,7 @@ export async function layoutBoxes(
   boxes: readonly { id: string; width: number; height: number; partition?: number }[],
   edges: readonly { id: string; from: string; to: string }[],
   spacing = { between: 80, within: 22 },
+  oneGraph = false,
 ): Promise<Map<string, Positioned>> {
   const ids = new Set(boxes.map((b) => b.id));
   const partitioned = boxes.some((b) => b.partition !== undefined);
@@ -92,6 +122,7 @@ export async function layoutBoxes(
       'elk.spacing.componentComponent': '48',
       'elk.layered.nodePlacement.strategy': 'BRANDES_KOEPF',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',
+      ...(oneGraph ? { 'elk.separateConnectedComponents': 'false' } : {}),
     },
     children: boxes.map((b) => ({
       id: b.id,
@@ -111,6 +142,29 @@ export async function layoutBoxes(
   return positions;
 }
 
+/**
+ * Groups view: the groups a screen reaches. First the ones it calls directly, then every group those
+ * call, following the group-to-group arrows. Returns the boxes and the arrow ids (`from>to`) on the way.
+ */
+export function flowFrom(screenId: string, g: Pick<GroupsOverview, 'links' | 'screenLinks'>): { nodes: Set<string>; edges: Set<string> } {
+  const nodes = new Set([screenId]);
+  const edges = new Set<string>();
+  const queue: string[] = [];
+  const follow = (l: { from: string; to: string }) => {
+    edges.add(`${l.from}>${l.to}`);
+    if (!nodes.has(l.to)) {
+      nodes.add(l.to);
+      queue.push(l.to);
+    }
+  };
+  for (const l of g.screenLinks) if (l.from === screenId) follow(l);
+  while (queue.length) {
+    const id = queue.shift()!;
+    for (const l of g.links) if (l.from === id) follow(l);
+  }
+  return { nodes, edges };
+}
+
 export interface Highlight {
   /** The selection plus everything upstream and downstream of it. */
   nodes: Set<string>;
@@ -120,7 +174,7 @@ export interface Highlight {
 
 /** Everything upstream (callers, up to the routes) and downstream (callees) of a node. */
 export function connected(nodeId: string, edges: readonly MapEdge[]): Highlight {
-  const forward = edges.filter((e) => !e.isBackEdge);
+  const forward = edges.filter((e) => !e.isBackEdge && e.kind !== 'navigates');
   const down = reach([nodeId], adjacency(forward));
   const up = reach([nodeId], adjacency(forward.map((e) => ({ ...e, from: e.to, to: e.from }))));
   return { nodes: new Set([...down, ...up]), up, down };

@@ -336,6 +336,11 @@ table.routes td.method {
   --fm-function: var(--vscode-charts-green, #89d185);
   --fm-db: var(--vscode-charts-orange, #d18616);
   --fm-external: var(--vscode-charts-yellow, #cca700);
+  /* Frontends (spec §4e) */
+  --fm-screen: var(--vscode-charts-red, #f14c4c);
+  --fm-component: var(--vscode-terminal-ansiCyan, #29b8db);
+  --fm-app: var(--vscode-charts-purple, #b180d7);
+  --fm-missing: var(--vscode-errorForeground, #f14c4c);
   --fm-node-bg: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   --mono: var(--vscode-editor-font-family, monospace);
 }
@@ -581,6 +586,21 @@ table.routes td.method {
 .fm-badge.stale { color: var(--vscode-editorWarning-foreground, #cca700); }
 .fm-badge.unresolved { color: var(--vscode-editorWarning-foreground, #cca700); }
 .fm-badge.inferred { border-style: dashed; }
+.fm-badge.unused { color: var(--vscode-descriptionForeground); border-style: dotted; }
+.fm-badge.shared { color: var(--fm-component); }
+
+/* Frontend boxes (spec §4e) */
+.fm-node.kind-screen { --kind: var(--fm-screen); }
+.fm-node.kind-component { --kind: var(--fm-component); border-radius: 10px; }
+.fm-node.kind-app { --kind: var(--fm-app); border-style: double; }
+.fm-node.kind-missing { --kind: var(--fm-missing); border-radius: 12px; border-style: dashed; color: var(--fm-missing); }
+.fm-node.kind-ui_helper { --kind: var(--fm-function); }
+.fm-quiet-tag {
+  font-size: 9px;
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+  white-space: nowrap;
+}
 
 .react-flow__handle {
   opacity: 0;
@@ -612,6 +632,26 @@ table.routes td.method {
   stroke-dasharray: 5 3;
 }
 
+/* Frontend arrows: backend calls in the screen colour, "shows" thin, screen links dotted. */
+.fm-edge.kind-http .react-flow__edge-path {
+  stroke: var(--fm-screen);
+  stroke-width: 1.4;
+}
+.fm-edge.kind-http.on-open .react-flow__edge-text { font-style: italic; }
+.fm-edge.kind-renders .react-flow__edge-path {
+  stroke-width: 0.9;
+  opacity: 0.7;
+}
+.fm-edge.kind-navigates .react-flow__edge-path {
+  stroke: var(--fm-app);
+  stroke-dasharray: 1 4;
+  stroke-linecap: round;
+  stroke-width: 1.6;
+}
+.fm-edge.missing .react-flow__edge-path {
+  stroke: var(--fm-missing);
+}
+
 .fm-edge.lit .react-flow__edge-path {
   stroke: var(--fm-edge-lit);
   stroke-width: 2;
@@ -637,6 +677,10 @@ table.routes td.method {
 .react-flow__minimap .mini.kind-dependency { fill: var(--fm-middleware); }
 .react-flow__minimap .mini.kind-db { fill: var(--fm-db); }
 .react-flow__minimap .mini.kind-external { fill: var(--fm-external); }
+.react-flow__minimap .mini.kind-screen { fill: var(--fm-screen); }
+.react-flow__minimap .mini.kind-component { fill: var(--fm-component); }
+.react-flow__minimap .mini.kind-app { fill: var(--fm-app); }
+.react-flow__minimap .mini.kind-missing { fill: var(--fm-missing); }
 
 /* Legend */
 .map-legend {
@@ -686,6 +730,62 @@ table.routes td.method {
 .legend-line.inferred { stroke-dasharray: 6 4; }
 .legend-line.later { stroke-dasharray: 2 4; }
 .legend-line.back { stroke: var(--vscode-charts-purple, #b180d7); stroke-dasharray: 5 3; }
+.legend-line.http { stroke: var(--fm-screen); }
+.legend-line.renders { opacity: 0.7; }
+.legend-line.navigates { stroke: var(--fm-app); stroke-dasharray: 1 4; stroke-linecap: round; }
+.legend-line.missing { stroke: var(--fm-missing); }
+.legend-swatch.kind-screen { background: var(--fm-screen); }
+.legend-swatch.kind-component { background: var(--fm-component); }
+.legend-swatch.kind-app { background: var(--fm-app); }
+.legend-swatch.kind-missing { background: var(--fm-missing); }
+
+/* Groups view: a screen on the left */
+.fm-screen-box {
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--vscode-panel-border, #444);
+  border-left: 4px solid var(--fm-screen);
+  border-radius: 6px;
+  background: var(--fm-node-bg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.fm-screen-box.kind-app { border-left-color: var(--fm-app); }
+.fm-screen-box:hover { border-color: var(--vscode-focusBorder); }
+.fm-screen-box-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm-edge.screen-link .react-flow__edge-path { stroke: var(--fm-screen); opacity: 0.75; }
+.fm-edge.screen-link.lit .react-flow__edge-path { stroke: var(--fm-screen); opacity: 1; stroke-width: 2.5; }
+.fm-edge.group-link.lit .react-flow__edge-text { fill: var(--vscode-foreground); font-weight: 600; }
+
+/* Groups view: a screen clicked once grows to show its description and lights the groups it reaches */
+.fm-screen-box.expanded {
+  justify-content: flex-start;
+  gap: 6px;
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+.fm-screen-box.expanded .fm-screen-box-name { white-space: normal; }
+.fm-screen-box-desc { font-size: 12px; line-height: 1.4; }
+.fm-screen-box-hint { font-size: 11px; color: var(--vscode-textLink-foreground); }
+.react-flow__node.fm-dim { opacity: 0.3; }
+.react-flow__node.fm-lit .fm-group { outline: 2px solid var(--fm-screen); outline-offset: 1px; }
+
+/* Inspector: backend calls grouped by what triggers them */
+.insp-trigger + .insp-trigger { margin-top: 8px; }
+.insp-trigger-label {
+  font-weight: 600;
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+.insp-trigger-label.open { font-style: italic; font-weight: normal; color: var(--vscode-descriptionForeground); }
 
 /* ---------- Inspector (screen 6, sidebar) ---------- */
 

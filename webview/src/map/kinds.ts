@@ -10,6 +10,11 @@ export const KIND_LABEL: Record<NodeKind, string> = {
   job: 'Job',
   db: 'Database',
   external: 'Service',
+  screen: 'Screen',
+  component: 'Component',
+  app: 'App-wide',
+  ui_helper: 'Helper',
+  missing: 'No matching route',
 };
 
 /** Short tag shown in the corner of each box. */
@@ -22,6 +27,11 @@ export const KIND_TAG: Record<NodeKind, string> = {
   job: 'job',
   db: 'db',
   external: 'ext',
+  screen: 'screen',
+  component: 'ui',
+  app: 'app',
+  ui_helper: 'fn',
+  missing: '!',
 };
 
 export const NODE_WIDTH: Record<NodeKind, number> = {
@@ -33,13 +43,20 @@ export const NODE_WIDTH: Record<NodeKind, number> = {
   job: 250,
   db: 180,
   external: 180,
+  screen: 250,
+  component: 220,
+  app: 230,
+  ui_helper: 220,
+  missing: 200,
 };
 
 /** Box height. The layout and the rendered box use the same numbers, so arrows meet the boxes. */
 export function nodeSize(node: MapNode): { width: number; height: number } {
   const width = NODE_WIDTH[node.kind];
-  if (node.kind === 'db' || node.kind === 'external') return { width, height: 48 };
-  if (node.kind === 'route') return { width, height: 56 };
+  if (node.kind === 'db' || node.kind === 'external' || node.kind === 'missing') return { width, height: 48 };
+  if (node.kind === 'route') return { width, height: node.notCalledByApp ? 70 : 56 };
+  if (node.kind === 'screen' || node.kind === 'app') return { width, height: node.description ? 96 : 64 };
+  if (node.kind === 'component') return { width, height: node.description ? 90 : 60 };
   return { width, height: node.description ? 96 : 70 };
 }
 
@@ -51,6 +68,11 @@ export function paramsLine(node: MapNode): string {
 }
 
 export function fileLine(node: MapNode): string {
+  if (node.kind === 'app') return 'runs on every screen';
+  if (node.kind === 'missing') return 'not in the backend';
   if (!node.filePath) return node.kind === 'db' ? 'database' : 'outside the app';
   return `${node.filePath}${node.startLine ? `:${node.startLine}` : ''}`;
 }
+
+export const isFrontendKind = (kind: NodeKind): boolean =>
+  kind === 'screen' || kind === 'component' || kind === 'app' || kind === 'ui_helper' || kind === 'missing';

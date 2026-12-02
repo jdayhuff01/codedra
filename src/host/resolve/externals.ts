@@ -34,6 +34,13 @@ const EXTERNAL_PACKAGES: Record<string, string> = {
   resend: 'resend',
   'firebase-admin': 'firebase',
   firebase_admin: 'firebase',
+  // Frontend services (spec §4e step 5)
+  firebase: 'firebase',
+  '@supabase/supabase-js': 'supabase',
+  '@react-native-google-signin/google-signin': 'google-sign-in',
+  'expo-auth-session': 'oauth',
+  '@stripe/stripe-js': 'stripe',
+  '@stripe/stripe-react-native': 'stripe',
   'aws-sdk': 'aws',
   boto3: 'aws',
   '@slack/web-api': 'slack',
@@ -100,7 +107,8 @@ export function classifyPackageCall(
   }
   const db = DB_PACKAGES[pkg];
   if (db) return instanceOf || path.length > 1 ? { kind: 'db', key: `db:${db}`, name: db } : null;
-  const ext = EXTERNAL_PACKAGES[pkg] ?? (pkg.startsWith('@aws-sdk/') ? 'aws' : pkg.startsWith('@google-cloud/') ? 'gcp' : null);
+  const ext = EXTERNAL_PACKAGES[pkg]
+    ?? (pkg.startsWith('@aws-sdk/') ? 'aws' : pkg.startsWith('@google-cloud/') ? 'gcp' : pkg.startsWith('@react-native-firebase/') ? 'firebase' : null);
   if (ext) return { kind: 'external', key: `ext:${ext}`, name: ext };
   return null;
 }

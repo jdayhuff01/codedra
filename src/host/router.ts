@@ -24,6 +24,7 @@ export interface UiActions {
   setSelection(nodeId: string | null): void;
   getSelection(): string | null;
   showRoute(routeId: string): void;
+  showScreen(screenId: string): void;
   /** Opens the map, centred on the current selection. */
   showMap(): void;
   /** Opens .flowmap/app-brief.md in the editor. */
@@ -91,7 +92,10 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     },
     'map.getGraph': (payload) => {
       const ws = requireWorkspace();
-      return ws.reader.graph(ws.project.id, payload.routeId ?? null, payload.groupId ?? null);
+      return ws.reader.graph(ws.project.id, payload.routeId ?? null, payload.groupId ?? null, {
+        view: payload.view ?? null,
+        screenId: payload.screenId ?? null,
+      });
     },
     'map.getGroups': () => {
       const ws = requireWorkspace();
@@ -110,6 +114,7 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     'handoff.destination': async () => ({ destination: (await ui.claudeAvailable()) ? 'claude_code' : 'clipboard' }),
     'map.getFlow': (payload) => requireWorkspace().reader.flow(payload.routeId),
     'map.showRoute': (payload) => ui.showRoute(payload.routeId),
+    'map.showScreen': (payload) => ui.showScreen(payload.screenId),
     'map.showMap': () => ui.showMap(),
 
     'node.get': (payload) => requireWorkspace().reader.node(payload.nodeId),

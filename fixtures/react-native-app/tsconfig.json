@@ -1,0 +1,8 @@
+{
+  // An app's own path alias: `@/api/items` → src/api/items.ts
+  "compilerOptions": {
+    "strict": true,
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"] }
+  }
+}

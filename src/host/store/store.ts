@@ -114,10 +114,20 @@ export class Store {
     const current = this.schemaVersion();
     for (const migration of [...migrations].sort((a, b) => a.version - b.version)) {
       if (migration.version <= current) continue;
-      this.transaction(() => {
-        this.db.exec(migration.sql);
-        this.db.run('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)', [migration.version, now()]);
-      });
+      // PRAGMA foreign_keys can't change inside a transaction, so it's switched around it.
+      if (migration.rebuildsTables) this.db.exec('PRAGMA foreign_keys = OFF;');
+      try {
+        this.transaction(() => {
+          this.db.exec(migration.sql);
+          if (migration.rebuildsTables) {
+            const broken = this.db.all('PRAGMA foreign_key_check') as Row[];
+            if (broken.length) throw new Error(`Migration ${migration.version} left ${broken.length} broken references`);
+          }
+          this.db.run('INSERT INTO schema_version (version, applied_at) VALUES (?, ?)', [migration.version, now()]);
+        });
+      } finally {
+        if (migration.rebuildsTables) this.db.exec('PRAGMA foreign_keys = ON;');
+      }
     }
   }
 
@@ -359,13 +369,15 @@ export class Store {
       const insertNode = this.db.prepare(
         `INSERT INTO nodes (id, symbol_key, project_id, file_id, kind, layer, name, http_method, route_path,
            route_path_resolved, start_line, end_line, signature, params_json, returns_type, throws_json, is_async,
-           is_exported, body_hash, body_sig, scc_id, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
+           is_exported, body_hash, body_sig, scc_id, frontend_app, screen_names_json, screen_source, frontend_reachable,
+           source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
       );
       const updateNode = this.db.prepare(
         `UPDATE nodes SET symbol_key = ?, file_id = ?, kind = ?, layer = ?, name = ?, http_method = ?, route_path = ?,
            route_path_resolved = ?, start_line = ?, end_line = ?, signature = ?, params_json = ?, returns_type = ?,
-           throws_json = ?, is_async = ?, is_exported = ?, body_hash = ?, body_sig = ?, scc_id = ?, updated_at = ?
+           throws_json = ?, is_async = ?, is_exported = ?, body_hash = ?, body_sig = ?, scc_id = ?, frontend_app = ?,
+           screen_names_json = ?, screen_source = ?, frontend_reachable = ?, updated_at = ?
          WHERE id = ?`,
       );
       let nodesAdded = 0;
@@ -394,6 +406,10 @@ export class Store {
             node.bodyHash,
             node.bodySig,
             map.sccOf.get(node.symbolKey) ?? null,
+            node.frontendApp ?? null,
+            node.screenNames ? JSON.stringify(node.screenNames) : null,
+            node.screenSource ?? null,
+            node.frontendReachable === undefined || node.frontendReachable === null ? null : node.frontendReachable ? 1 : 0,
           ];
           const filled = m.isNew ? undefined : filledRoutes.get(m.id);
           if (filled && node.routePath?.includes('{?}')) {
@@ -446,12 +462,12 @@ export class Store {
 
       const insertEdge = this.db.prepare(
         `INSERT INTO edges (id, edge_key, project_id, from_node_id, to_node_id, kind, seq, call_line, call_text, args_json,
-           is_async_fire_and_forget, is_back_edge, resolved_by, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
+           is_async_fire_and_forget, is_back_edge, resolved_by, trigger_json, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
       );
       const updateEdge = this.db.prepare(
         `UPDATE edges SET kind = ?, seq = ?, call_line = ?, call_text = ?, args_json = ?, is_async_fire_and_forget = ?,
-           is_back_edge = ?, resolved_by = ?, updated_at = ?
+           is_back_edge = ?, resolved_by = ?, trigger_json = ?, updated_at = ?
          WHERE id = ?`,
       );
       try {
@@ -465,6 +481,7 @@ export class Store {
             edge.fireAndForget ? 1 : 0,
             edge.isBackEdge ? 1 : 0,
             edge.resolvedBy,
+            edge.trigger ? JSON.stringify(edge.trigger) : null,
           ];
           const existingId = existingEdges.get(key);
           if (existingId) {
@@ -507,6 +524,9 @@ export class Store {
         if (!resolvedCalls.has(`${String(r.from_node_id)}\u0000${String(r.call_text)}`)) this.db.run('DELETE FROM edges WHERE id = ?', [String(r.id)]);
       }
 
+      // ---- screens' and components' backend calls (spec §4e step 7) ----
+      if (map.frontend) this.writeFrontendCalls(projectId, map.frontend, idOf, (key) => matches.has(key), ts);
+
       // ---- cycles, back edges and flows: from everything stored, inferred edges included ----
       this.recompute(projectId, ts);
 
@@ -533,6 +553,84 @@ export class Store {
         removedIds: deletedIds,
       };
     });
+  }
+
+  /**
+   * Replaces the frontend calls. A call keeps its ID, and the LLM's name for its action, while its key
+   * (box, target, trigger) stays the same (spec §4e step 7).
+   */
+  private writeFrontendCalls(
+    projectId: string,
+    calls: readonly FrontendCallInput[],
+    idOf: (key: string) => string,
+    known: (key: string) => boolean,
+    ts: string,
+  ): void {
+    const previous = new Map<string, { id: string; llm: string | null; created: string }>();
+    for (const r of this.db.all('SELECT id, call_key, action_label_llm, created_at FROM frontend_calls WHERE project_id = ?', [projectId]) as Row[]) {
+      previous.set(String(r.call_key), { id: String(r.id), llm: r.action_label_llm === null ? null : String(r.action_label_llm), created: String(r.created_at) });
+    }
+    this.db.run('DELETE FROM frontend_calls WHERE project_id = ?', [projectId]);
+    const counts = new Map<string, number>();
+    const opt = (key: string | null) => (key && known(key) ? idOf(key) : null);
+    for (const c of calls) {
+      if (!known(c.from)) continue;
+      const from = idOf(c.from);
+      const target = opt(c.route) ?? opt(c.external) ?? `${c.method ?? ''} ${c.pattern ?? c.pathWritten ?? '?'}`;
+      const base = `${from}→${target}#${c.trigger.key}`;
+      const n = (counts.get(base) ?? 0) + 1;
+      counts.set(base, n);
+      const key = `${base}#${n}`;
+      const prev = previous.get(key);
+      this.db.run(
+        `INSERT INTO frontend_calls (id, call_key, project_id, from_node_id, route_node_id, external_node_id, helper_node_id,
+           method, path_as_written, path_pattern, trigger_kind, trigger_key, action_label, action_label_llm, via_json,
+           call_line, evidence_file, evidence_line, match, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
+        [
+          prev?.id ?? randomUUID(), key, projectId, from, opt(c.route), opt(c.external), opt(c.helper),
+          c.method, c.pathWritten, c.pattern, c.trigger.kind, c.trigger.key, c.trigger.label, prev?.llm ?? null,
+          JSON.stringify(c.via.filter(known).map(idOf)), c.callLine, c.evidenceFile, c.evidenceLine, c.match,
+          prev?.created ?? ts, ts,
+        ],
+      );
+    }
+  }
+
+  /** Calls whose URL the parser couldn't follow pick up the route gap fill found for them (spec §4e step 5). */
+  private linkInferredFrontendCalls(projectId: string): void {
+    this.db.run(
+      `UPDATE frontend_calls SET match = 'unresolved', route_node_id = NULL
+       WHERE project_id = ? AND match = 'inferred'`,
+      [projectId],
+    );
+    this.db.run(
+      `UPDATE frontend_calls SET
+         route_node_id = (SELECT e.to_node_id FROM edges e JOIN nodes r ON r.id = e.to_node_id
+                          WHERE e.from_node_id = frontend_calls.helper_node_id AND e.source = 'llm_inferred'
+                            AND r.kind = 'route' AND e.call_line = frontend_calls.evidence_line LIMIT 1),
+         match = 'inferred'
+       WHERE project_id = ? AND match = 'unresolved' AND helper_node_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM edges e JOIN nodes r ON r.id = e.to_node_id
+         WHERE e.from_node_id = frontend_calls.helper_node_id AND e.source = 'llm_inferred'
+           AND r.kind = 'route' AND e.call_line = frontend_calls.evidence_line)`,
+      [projectId],
+    );
+  }
+
+  /** The frontend apps found in the workspace (spec §4e step 1). */
+  setFrontendApps(projectId: string, apps: readonly unknown[]): void {
+    this.db.run('UPDATE projects SET frontend_apps_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(apps), now(), projectId]);
+  }
+
+  frontendApps(projectId: string): unknown[] {
+    const row = this.db.get('SELECT frontend_apps_json FROM projects WHERE id = ?', [projectId]) as Row | null;
+    try {
+      const parsed = JSON.parse(String(row?.frontend_apps_json ?? '[]'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -622,6 +720,7 @@ export class Store {
       })),
       ts,
     );
+    this.linkInferredFrontendCalls(projectId);
   }
 
   /** Totals and the route list for the map overview (spec §3b map.getOverview). */
@@ -662,10 +761,49 @@ export class Store {
         unresolved: one("SELECT COUNT(*) AS n FROM unresolved_calls WHERE project_id = ? AND status = 'open'"),
         cycles: one('SELECT COUNT(DISTINCT scc_id) AS n FROM nodes WHERE project_id = ? AND scc_id IS NOT NULL'),
         // What the Update button would work on (same rule as MapReader.staleCount).
-        stale: one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external')"),
+        stale: one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external', 'ui_helper')"),
         parseErrors: one("SELECT COUNT(*) AS n FROM files WHERE project_id = ? AND parse_status = 'error'"),
       },
       routes,
+      ...this.frontendOverview(projectId, routes.length),
+    };
+  }
+
+  /** Screens, and the three findings (spec §4e step 10). Empty without a frontend. */
+  private frontendOverview(projectId: string, routeCount: number): Pick<MapOverview, 'screens' | 'findings'> {
+    const screenRows = this.db.all(
+      `SELECT n.id, n.name, n.frontend_app, n.screen_source, n.description_status, fi.path AS file_path,
+              (SELECT COUNT(*) FROM frontend_calls c WHERE c.from_node_id = n.id) AS calls
+       FROM nodes n LEFT JOIN files fi ON fi.id = n.file_id
+       WHERE n.project_id = ? AND n.kind = 'screen' ORDER BY n.name`,
+      [projectId],
+    ) as Row[];
+    const hasApp = Number((this.db.get("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND kind IN ('screen', 'app')", [projectId]) as Row | null)?.n ?? 0) > 0;
+    if (!hasApp) return { screens: [], findings: null };
+    const one = (sql: string) => Number((this.db.get(sql, [projectId]) as Row | null)?.n ?? 0);
+    const unusedFiles = (this.db.all(
+      `SELECT f.path FROM files f JOIN nodes n ON n.file_id = f.id
+       WHERE f.project_id = ? AND n.frontend_app IS NOT NULL
+       GROUP BY f.id HAVING SUM(CASE WHEN n.frontend_reachable = 0 THEN 0 ELSE 1 END) = 0
+       ORDER BY f.path`,
+      [projectId],
+    ) as Row[]).map((r) => String(r.path));
+    return {
+      screens: screenRows.map((r) => ({
+        id: String(r.id),
+        name: String(r.name),
+        filePath: r.file_path === null ? null : String(r.file_path),
+        frontendApp: r.frontend_app === null ? null : String(r.frontend_app),
+        suggested: r.screen_source === 'suggested',
+        stale: String(r.description_status) !== 'done',
+        callCount: Number(r.calls),
+      })),
+      findings: {
+        noMatchingRoute: one("SELECT COUNT(*) AS n FROM frontend_calls WHERE project_id = ? AND match = 'none'"),
+        notCalledByApp: routeCount - one('SELECT COUNT(DISTINCT route_node_id) AS n FROM frontend_calls WHERE project_id = ? AND route_node_id IS NOT NULL'),
+        unusedBoxes: one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND kind IN ('component', 'ui_helper') AND frontend_reachable = 0"),
+        unusedFiles,
+      },
     };
   }
 }
@@ -677,6 +815,25 @@ export interface ParserMapInput {
   flows: ReadonlyMap<string, readonly FlowStep[]>;
   parsedPaths: readonly string[];
   parseErrors: readonly { path: string; error: string }[];
+  /** Screens' and components' backend calls. Absent: leave them as they are. */
+  frontend?: readonly FrontendCallInput[];
+}
+
+/** A frontend call as the linker produces it (structural copy of FrontendCall). */
+export interface FrontendCallInput {
+  from: string;
+  route: string | null;
+  external: string | null;
+  helper: string | null;
+  method: string | null;
+  pathWritten: string | null;
+  pattern: string | null;
+  trigger: { kind: 'open' | 'action'; key: string; label: string };
+  via: readonly string[];
+  callLine: number | null;
+  evidenceFile: string | null;
+  evidenceLine: number | null;
+  match: 'exact' | 'none' | 'unresolved' | 'external';
 }
 
 const isSkipped = (status: string): boolean => status === 'ignored' || status === 'unsupported';

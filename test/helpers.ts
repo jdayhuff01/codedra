@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { detectFrontendApps } from '../src/host/frontend/apps';
 import { indexWorkspace } from '../src/host/indexer/fileIndexer';
 import { Parsers } from '../src/host/parser/treeSitter';
 import { buildParserMap } from '../src/host/scan/parserMap';
@@ -18,11 +19,14 @@ export const FIXTURES = path.join(__dirname, '..', 'fixtures');
 export async function scanInto(store: Store, projectId: string, root: string, frameworks: string[]): Promise<ApplyMapResult> {
   const index = await indexWorkspace({ root });
   const { removedIds } = store.syncFiles(projectId, index.files, { keepRemoved: true });
+  const frontendApps = await detectFrontendApps(root, index.manifests);
+  store.setFrontendApps(projectId, frontendApps);
   const map = await buildParserMap({
     root,
     files: index.files.filter((f) => f.status === 'pending').map((f) => f.path),
     parsers: await loadParsers(),
     frameworks,
+    frontendApps,
   });
   const result = store.applyParserMap(projectId, {
     graph: map.graph,
@@ -30,6 +34,7 @@ export async function scanInto(store: Store, projectId: string, root: string, fr
     flows: map.flows,
     parsedPaths: map.parsed.map((f) => f.path),
     parseErrors: map.parseErrors,
+    frontend: map.frontend.calls,
   });
   store.deleteFiles(removedIds);
   return result;

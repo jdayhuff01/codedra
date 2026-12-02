@@ -41,10 +41,19 @@ export class ProjectIndex {
   readonly methodsByName = new Map<string, string[]>();
   private readonly valueCache = new Map<string, Value>();
   private readonly inProgress = new Set<string>();
+  /** Context name → the components that render `<Name.Provider value={…}>` (spec §4e step 5.7). */
+  private readonly providers = new Map<string, { file: string; owner: string }[]>();
 
   constructor(files: Iterable<ParsedFile>, readonly modules: ModuleResolver) {
     this.files = new Map([...files].map((f) => [f.path, f]));
     for (const file of this.files.values()) {
+      for (const el of file.jsx ?? []) {
+        if (!el.name.endsWith('.Provider') || el.owner === '<module>') continue;
+        const name = el.name.slice(0, -'.Provider'.length);
+        const list = this.providers.get(name) ?? [];
+        if (!list.some((p) => p.file === file.path && p.owner === el.owner)) list.push({ file: file.path, owner: el.owner });
+        this.providers.set(name, list);
+      }
       this.fnByKey.set(file.path, new Map(file.functions.map((f) => [f.key, f])));
       this.classByKey.set(file.path, new Map(file.classes.map((c) => [c.key, c])));
       this.importByLocal.set(file.path, new Map(file.imports.map((i) => [i.local, i])));
@@ -221,6 +230,11 @@ export class ProjectIndex {
         return this.member(this.valueOf(file, expr.obj, fn, depth + 1), expr.prop, depth + 1);
       case 'call': {
         const callee = this.valueOf(file, expr.callee, fn, depth + 1);
+        // useContext(AuthContext) called directly.
+        if (callee.k === 'pkg' && callee.pkg === 'react' && callee.path[callee.path.length - 1] === 'useContext') {
+          const arg = expr.args[0];
+          if (arg?.k === 'id') return this.providerValue(arg.name, file);
+        }
         return this.callResult(callee, depth + 1);
       }
       case 'fn':
@@ -239,12 +253,25 @@ export class ProjectIndex {
         return { ...callee, path: [], instanceOf: callee.path[callee.path.length - 1] ?? callee.instanceOf ?? callee.pkg };
       case 'fn': {
         const target = this.fn(callee.file, callee.key);
+        // A hook that returns a context (`useAuth` → useContext(AuthContext)).
+        if (target?.contextOf) return this.providerValue(target.contextOf, callee.file);
         const returns = target?.returnsType ? unwrapReturnType(target.returnsType) : null;
         return returns ? this.typeValue(callee.file, returns, null, depth) : UNKNOWN;
       }
       default:
         return UNKNOWN;
     }
+  }
+
+  /**
+   * The value a context hands out: the component rendering `<Name.Provider value={{ login, … }}>`,
+   * as an object whose members are that component's local functions (`AuthProvider.login`).
+   */
+  private providerValue(contextName: string, nearFile: string): Value {
+    const list = this.providers.get(contextName);
+    if (!list?.length) return UNKNOWN;
+    const p = list.find((x) => x.file === nearFile) ?? list[0];
+    return { k: 'object', file: p.file, key: p.owner };
   }
 
   member(value: Value, prop: string, depth = 0): Value {

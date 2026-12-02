@@ -10,7 +10,7 @@ const BATCH = 12;
 
 const SYSTEM = `You are helping FlowMap complete a map of a codebase. The parser found these calls (or route prefixes) but couldn't work out where they go. For each item, decide from the code shown:
 
-- "edge": the call goes to one of the listed candidate functions. Give the candidate's key exactly as listed.
+- "edge": the call goes to one of the listed candidate functions (or, for an HTTP request from the frontend, one of the listed backend routes). Give the candidate's key exactly as listed.
 - "prefix": for a route prefix computed at runtime, its value is a constant or default you can see in the code (e.g. an environment variable with a default, or a config constant).
 - "none": you can't tell from the code shown. This is the right answer whenever you're unsure.
 
@@ -76,6 +76,8 @@ export async function runGapFill(options: {
   model: string;
   brief: string;
   routePaths: Map<string, string>;
+  /** Backend routes, the candidates for frontend HTTP calls whose URL the parser couldn't follow. */
+  routes?: RouteCandidate[];
   signal?: AbortSignal;
   onProgress?: (done: number, total: number) => void;
 }): Promise<GapFillResult> {
@@ -92,7 +94,7 @@ export async function runGapFill(options: {
 
   await Promise.all(
     batches.map(async (batch) => {
-      const candidates = batch.map((u) => candidatesFor(u, functions));
+      const candidates = batch.map((u) => (u.reason === 'dynamic_url' ? routeCandidates(options.routes ?? []) : candidatesFor(u, functions)));
       const prompt = await describeBatch(options.root, batch, candidates);
       let proposals: Proposal[] = [];
       try {
@@ -119,7 +121,13 @@ export async function runGapFill(options: {
         const p = proposals.find((x) => x.item === i + 1);
         const verdict = p ? await validate(options.root, u, p, candidates[i], options.routePaths) : null;
         if (verdict?.kind === 'edge') {
-          store.insertInferredEdge(projectId, { from: u.fromNodeId, to: verdict.target, callLine: u.callLine, callText: u.callText });
+          store.insertInferredEdge(projectId, {
+            from: u.fromNodeId,
+            to: verdict.target,
+            callLine: u.callLine,
+            callText: u.callText,
+            kind: u.reason === 'dynamic_url' ? 'http' : 'call',
+          });
           store.setUnresolvedStatus(u.id, 'resolved');
           result.inferred++;
         } else if (verdict?.kind === 'prefix') {
@@ -140,6 +148,26 @@ export async function runGapFill(options: {
   return result;
 }
 
+export interface RouteCandidate {
+  id: string;
+  method: string;
+  path: string;
+  filePath: string | null;
+  line: number | null;
+}
+
+/** Every backend route, keyed `METHOD /path` (spec §4e step 5.6). */
+function routeCandidates(routes: RouteCandidate[]): Candidate[] {
+  return routes.slice(0, 200).map((r) => ({
+    key: `${r.method} ${r.path}`,
+    nodeId: r.id,
+    name: `${r.method} ${r.path}`,
+    filePath: r.filePath ?? '',
+    line: r.line ?? 0,
+    signature: null,
+  }));
+}
+
 /** Project functions whose name matches what's being called (`x.charge(...)` → every `charge`). */
 function candidatesFor(u: UnresolvedRow, functions: DescribeTarget[]): Candidate[] {
   if (u.reason === 'dynamic_route_prefix') return [];
@@ -156,8 +184,10 @@ async function describeBatch(root: string, batch: UnresolvedRow[], candidates: C
   for (let i = 0; i < batch.length; i++) {
     const u = batch[i];
     const isPrefix = u.reason === 'dynamic_route_prefix';
-    const start = isPrefix ? u.callLine - 25 : u.startLine ?? u.callLine - 20;
-    const end = isPrefix ? u.callLine + 5 : u.endLine ?? u.callLine + 20;
+    const isUrl = u.reason === 'dynamic_url';
+    // A screen can be long: for its HTTP calls, the code around the call is what matters.
+    const start = isPrefix ? u.callLine - 25 : isUrl ? u.callLine - 30 : u.startLine ?? u.callLine - 20;
+    const end = isPrefix ? u.callLine + 5 : isUrl ? u.callLine + 10 : u.endLine ?? u.callLine + 20;
     const code = u.filePath ? await numberedRange(root, u.filePath, start, end, 120) : null;
     const imports = u.filePath ? await numberedRange(root, u.filePath, 1, 40, 40) : null;
     parts.push(
@@ -165,9 +195,11 @@ async function describeBatch(root: string, batch: UnresolvedRow[], candidates: C
         `## Item ${i + 1}`,
         isPrefix
           ? `A route path segment computed at runtime: ${u.callText} (route ${u.fromName}, ${u.filePath}:${u.callLine}). What value does it have?`
-          : `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\`. Which function does this call?`,
+          : isUrl
+            ? `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\` sends an HTTP request, but its URL is built where FlowMap couldn't follow it. Which backend route does it call? The evidence must be the line where the path is written.`
+            : `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\`. Which function does this call?`,
         candidates[i].length
-          ? `Candidates:\n${candidates[i].map((c) => `- ${c.key}  (${c.filePath}:${c.line})  ${c.signature ?? ''}`).join('\n')}`
+          ? `Candidates:\n${candidates[i].map((c) => (isUrl ? `- ${c.key}` : `- ${c.key}  (${c.filePath}:${c.line})  ${c.signature ?? ''}`)).join('\n')}`
           : isPrefix
             ? ''
             : 'Candidates: none found in the project, so the answer is probably "none".',
@@ -192,6 +224,11 @@ export async function validate(root: string, u: UnresolvedRow, p: Proposal, cand
     if (!target || !u.filePath) return null;
     // The call itself must still be where the parser saw it.
     if (!(await textNearLine(root, u.filePath, u.callLine, u.callText.split('(')[0], 1))) return null;
+    if (u.reason === 'dynamic_url') {
+      // The evidence must show part of the route's path as written text (`'/orders'`), not just a name.
+      const statics = target.key.split(' ')[1]?.split('/').filter((s) => s && !/^[{:]/.test(s)) ?? [];
+      if (statics.length && !statics.some((s) => p.evidence_text!.includes(s))) return null;
+    }
     return { kind: 'edge', target: target.nodeId };
   }
   if (p.decision === 'prefix' && u.reason === 'dynamic_route_prefix') {

@@ -3,6 +3,8 @@
 // No VS Code APIs here, so tests and the CLI can run it directly.
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import type { FrontendApp } from '../frontend/apps';
+import { linkFrontend, type FrontendMap } from '../frontend/linker';
 import { analyzeGraph, type GraphAnalysis } from '../graph/analyzer';
 import { buildFlows, type FlowStep } from '../graph/flows';
 import { assignSeq, emptyGraph, fileNodeKey, type ParserGraph } from '../graph/model';
@@ -14,7 +16,7 @@ import { ModuleResolver, parseTsPaths, type TsPathConfig } from '../resolve/modu
 import { ProjectIndex } from '../resolve/project';
 import { RouteDetector } from '../resolve/routes';
 
-export type ParserStage = 'parsing' | 'resolving' | 'routes' | 'analyzing';
+export type ParserStage = 'parsing' | 'resolving' | 'routes' | 'frontend' | 'analyzing';
 
 export interface ParserMapOptions {
   root: string;
@@ -29,6 +31,8 @@ export interface ParserMapOptions {
   /** Content hash of each file (from the indexer). With `cache`, unchanged files aren't re-parsed. */
   hashes?: ReadonlyMap<string, string | null>;
   cache?: ParseCache;
+  /** React / React Native apps in the workspace (spec §4e step 1). */
+  frontendApps?: readonly FrontendApp[];
 }
 
 /** Parsed files by path, with the content hash they were parsed from. Kept for the life of the workspace. */
@@ -41,6 +45,8 @@ export interface ParserMap {
   parsed: ParsedFile[];
   parseErrors: { path: string; error: string }[];
   resolvedByDefinitionProvider: number;
+  /** Screens' and components' backend calls (spec §4e step 7). */
+  frontend: FrontendMap;
 }
 
 export class ScanCancelledError extends Error {
@@ -92,7 +98,10 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
 
   // Resolve calls.
   onProgress?.('resolving', 0, parsed.length);
-  const modules = new ModuleResolver(new Set(parsed.map((f) => f.path)), await readTsPaths(root));
+  const apps = options.frontendApps ?? [];
+  const tsConfigs = (await Promise.all(['', ...apps.map((a) => a.folder).filter(Boolean)].map((dir) => readTsPaths(root, dir))))
+    .filter((c): c is TsPathConfig => c !== null);
+  const modules = new ModuleResolver(new Set(parsed.map((f) => f.path)), tsConfigs);
   const index = new ProjectIndex(parsed, modules);
   const graph = emptyGraph();
   const resolver = new CallResolver(index);
@@ -111,6 +120,12 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   onProgress?.('routes', 1, 1);
   check();
 
+  // Frontend screens and their calls to the backend.
+  onProgress?.('frontend', 0, 1);
+  const frontend = linkFrontend(graph, index, apps);
+  onProgress?.('frontend', 1, 1);
+  check();
+
   // Analyze.
   onProgress?.('analyzing', 0, 1);
   pruneIsolated(graph, parsed);
@@ -119,7 +134,7 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   const flows = buildFlows(graph);
   onProgress?.('analyzing', 1, 1);
 
-  return { graph, analysis, flows, parsed, parseErrors, resolvedByDefinitionProvider };
+  return { graph, analysis, flows, parsed, parseErrors, resolvedByDefinitionProvider, frontend };
 }
 
 /**
@@ -144,11 +159,11 @@ export function pruneIsolated(graph: ParserGraph, parsed: readonly ParsedFile[])
   }
 }
 
-async function readTsPaths(root: string): Promise<TsPathConfig | null> {
+async function readTsPaths(root: string, dir: string): Promise<TsPathConfig | null> {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
     try {
-      const text = await fs.readFile(path.join(root, name), 'utf8');
-      const config = parseTsPaths(text, '');
+      const text = await fs.readFile(path.join(root, dir, name), 'utf8');
+      const config = parseTsPaths(text, dir);
       if (config) return config;
     } catch {
       // not there

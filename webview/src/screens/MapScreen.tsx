@@ -19,27 +19,42 @@ import type { DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
-import { connected, isLit, layout, layoutBoxes, visibleGraph, type Highlight } from '../map/graph';
-import { GROUP_HEIGHT, GROUP_WIDTH, GroupNode, type GroupFlowNode } from '../map/GroupNode';
+import { connected, flowFrom, isLit, layout, layoutBoxes, visibleGraph, type Highlight } from '../map/graph';
+import {
+  GROUP_HEIGHT,
+  GROUP_WIDTH,
+  GroupNode,
+  SCREEN_BOX_HEIGHT,
+  SCREEN_BOX_WIDTH,
+  ScreenBox,
+  type GroupFlowNode,
+  type ScreenBoxFlowNode,
+} from '../map/GroupNode';
 import { KIND_LABEL, nodeSize } from '../map/kinds';
 import { onEvent, request } from '../rpc';
 
 // Not 'group': React Flow has a built-in node type with that name and its own styling.
-const nodeTypes = { code: CodeNode, featureGroup: GroupNode };
+const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox };
 
-type View = { kind: 'groups' } | { kind: 'all' } | { kind: 'group'; id: string } | { kind: 'route'; id: string };
+type View =
+  | { kind: 'groups' }
+  | { kind: 'all' }
+  | { kind: 'screens' }
+  | { kind: 'group'; id: string }
+  | { kind: 'route'; id: string }
+  | { kind: 'screen'; id: string };
 
-const encode = (v: View) => (v.kind === 'group' || v.kind === 'route' ? `${v.kind}:${v.id}` : v.kind);
+const encode = (v: View) => ('id' in v ? `${v.kind}:${v.id}` : v.kind);
 const decode = (s: string): View => {
   const [kind, id] = s.split(/:(.*)/);
-  if (kind === 'group' || kind === 'route') return { kind, id };
-  return kind === 'groups' ? { kind: 'groups' } : { kind: 'all' };
+  if (kind === 'group' || kind === 'route' || kind === 'screen') return { kind, id };
+  return kind === 'groups' ? { kind: 'groups' } : kind === 'screens' ? { kind: 'screens' } : { kind: 'all' };
 };
 
 /** What's on the canvas: the code map for a view, or the Groups overview. */
 type Laid =
   | { mode: 'code'; graph: MapGraph; nodes: CodeFlowNode[]; edges: MapEdge[]; hidden: number }
-  | { mode: 'groups'; overview: GroupsOverview; nodes: GroupFlowNode[]; edges: Edge[] };
+  | { mode: 'groups'; overview: GroupsOverview; nodes: (GroupFlowNode | ScreenBoxFlowNode)[]; edges: Edge[] };
 
 export function MapScreen(props: { nav: Nav; initialRouteId: string | null }) {
   return (
@@ -53,10 +68,23 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const flow = useReactFlow();
   const [overview, setOverview] = useState<MapOverview | null>(null);
   const [groups, setGroups] = useState<FeatureGroup[]>([]);
-  const [view, setView] = useState<View | null>(initialRouteId ? { kind: 'route', id: initialRouteId } : null);
+  const [view, setView] = useState<View | null>(
+    initialRouteId === 'screens'
+      ? { kind: 'screens' }
+      : initialRouteId?.startsWith('screen:')
+      ? { kind: 'screen', id: initialRouteId.slice('screen:'.length) }
+      : initialRouteId
+        ? { kind: 'route', id: initialRouteId }
+        : null,
+  );
   const [showAll, setShowAll] = useState(false);
+  /** Screens view: also draw which screen opens which (off by default, spec §4e step 11). */
+  const [screenLinks, setScreenLinks] = useState(false);
   const [laid, setLaid] = useState<Laid | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  /** Groups view: the screen clicked once, shown with its description and the groups it reaches lit. */
+  const [expanded, setExpanded] = useState<string | null>(null);
+  useEffect(() => setExpanded(null), [view]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [legend, setLegend] = useState(false);
@@ -84,6 +112,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       onEvent('scan.completed', () => setReloadKey((k) => k + 1)),
       onEvent('map.updated', () => setReloadKey((k) => k + 1)),
       onEvent('map.focusRoute', ({ routeId }) => setView({ kind: 'route', id: routeId })),
+      onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
       onEvent('selection.changed', ({ nodeId }) => {
         setSelected(nodeId);
         // Selected somewhere else (search, Inspector, routes list, editor): bring it into view.
@@ -117,26 +146,48 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       let next: Laid;
       if (view.kind === 'groups') {
         const g = await request('map.getGroups');
-        const boxes = g.groups.map((group) => ({ id: group.id, width: GROUP_WIDTH, height: GROUP_HEIGHT }));
-        const links = g.links.map((l) => ({ id: `${l.from}>${l.to}`, from: l.from, to: l.to }));
-        const positions = await layoutBoxes(boxes, links, { between: 120, within: 40 });
+        // Screens on the left (column 0), the backend groups they call to the right.
+        const withScreens = g.screens.length > 0;
+        const boxes = [
+          ...g.screens.map((s) => ({ id: s.id, width: SCREEN_BOX_WIDTH, height: SCREEN_BOX_HEIGHT, partition: 0 })),
+          ...g.groups.map((group) => ({ id: group.id, width: GROUP_WIDTH, height: GROUP_HEIGHT, ...(withScreens ? { partition: 1 } : {}) })),
+        ];
+        const allLinks = [...g.screenLinks, ...g.links];
+        const links = allLinks.map((l) => ({ id: `${l.from}>${l.to}`, from: l.from, to: l.to }));
+        const positions = await layoutBoxes(boxes, links, { between: 120, within: 40 }, withScreens);
+        const at = (id: string) => ({ x: positions.get(id)?.x ?? 0, y: positions.get(id)?.y ?? 0 });
+        const screenIds = new Set(g.screens.map((s) => s.id));
         next = {
           mode: 'groups',
           overview: g,
-          nodes: g.groups.map((group) => ({
-            id: group.id,
-            type: 'featureGroup',
-            position: { x: positions.get(group.id)?.x ?? 0, y: positions.get(group.id)?.y ?? 0 },
-            width: GROUP_WIDTH,
-            height: GROUP_HEIGHT,
-            data: { group },
-          })),
-          edges: g.links.map((l) => ({
+          nodes: [
+            ...g.screens.map(
+              (screen): ScreenBoxFlowNode => ({
+                id: screen.id,
+                type: 'screenBox',
+                position: at(screen.id),
+                width: SCREEN_BOX_WIDTH,
+                height: SCREEN_BOX_HEIGHT,
+                data: { screen },
+              }),
+            ),
+            ...g.groups.map(
+              (group): GroupFlowNode => ({
+                id: group.id,
+                type: 'featureGroup',
+                position: at(group.id),
+                width: GROUP_WIDTH,
+                height: GROUP_HEIGHT,
+                data: { group },
+              }),
+            ),
+          ],
+          edges: allLinks.map((l) => ({
             id: `${l.from}>${l.to}`,
             source: l.from,
             target: l.to,
             type: 'default',
-            className: 'fm-edge kind-call group-link',
+            className: `fm-edge group-link ${screenIds.has(l.from) ? 'kind-http screen-link' : 'kind-call'}`,
             label: `${l.calls} ${l.calls === 1 ? 'call' : 'calls'}`,
             labelBgPadding: [4, 2] as [number, number],
             labelBgBorderRadius: 3,
@@ -148,8 +199,10 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         const graph = await request('map.getGraph', {
           routeId: view.kind === 'route' ? view.id : null,
           groupId: view.kind === 'group' ? view.id : null,
+          view: view.kind === 'screens' ? 'screens' : null,
+          screenId: view.kind === 'screen' ? view.id : null,
         });
-        const visible = visibleGraph(graph, showAll);
+        const visible = visibleGraph(graph, showAll, screenLinks);
         const positions = await layout(visible.nodes, visible.edges);
         const colour = new Map(graph.groups.map((g) => [g.id, { name: g.name, color: g.color }]));
         const context = new Set(graph.contextNodeIds);
@@ -185,7 +238,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     return () => {
       cancelled = true;
     };
-  }, [view, showAll, reloadKey]);
+  }, [view, showAll, screenLinks, reloadKey]);
 
   // When the selection is something not on screen, switch to a view that has it, then centre on it.
   useEffect(() => {
@@ -202,29 +255,57 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       return;
     }
     const inGraph = laid.graph.nodes.some((n) => n.id === selected);
-    if (inGraph && !showAll) setShowAll(true);
-    else if (!inGraph && view?.kind !== 'all') setView({ kind: 'all' });
-    else if (!inGraph && !showAll) setShowAll(true);
+    if (inGraph && !showAll) {
+      setShowAll(true);
+      return;
+    }
+    if (inGraph) return;
+    // Screens and components live in the Screens view; everything else in Everything.
+    void request('node.get', { nodeId: selected }).then((d) => {
+      const kind = d?.node.kind;
+      if (kind === 'screen' || kind === 'component' || kind === 'app') {
+        if (view?.kind !== 'screens') setView({ kind: 'screens' });
+      } else if (view?.kind !== 'all') setView({ kind: 'all' });
+      else if (!showAll) setShowAll(true);
+    });
   }, [selected, laid, view, showAll, focusNode]);
 
   // Emphasis: the selection and everything connected to it stand out; the rest fades.
   const codeEdges = laid?.mode === 'code' ? laid.edges : null;
   const lit = useMemo(() => (codeEdges && selected ? connected(selected, codeEdges) : null), [codeEdges, selected]);
+  // Groups view: the expanded screen, the groups it calls, and the groups those call in turn.
+  const groupFlow = useMemo(() => (laid?.mode === 'groups' && expanded ? flowFrom(expanded, laid.overview) : null), [laid, expanded]);
   const nodes = useMemo<Node[]>(() => {
     if (!laid) return [];
-    if (laid.mode === 'groups') return laid.nodes;
+    if (laid.mode === 'groups') {
+      if (!groupFlow) return laid.nodes;
+      return laid.nodes.map((n): Node => {
+        if (n.id === expanded && n.type === 'screenBox') {
+          // No fixed height, so the box grows to fit its description; drawn above its neighbours.
+          return { ...n, height: undefined, zIndex: 10, data: { ...n.data, expanded: true } };
+        }
+        return { ...n, className: groupFlow.nodes.has(n.id) ? 'fm-lit' : 'fm-dim' };
+      });
+    }
     return laid.nodes.map((n) => ({
       ...n,
       data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' },
     }));
-  }, [laid, lit, selected]);
+  }, [laid, lit, selected, groupFlow, expanded]);
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
-    if (laid.mode === 'groups') return laid.edges;
+    if (laid.mode === 'groups') {
+      if (!groupFlow) return laid.edges;
+      return laid.edges.map((e) => {
+        const on = groupFlow.edges.has(e.id);
+        return { ...e, className: `${e.className} ${on ? 'lit' : 'dim'}`, zIndex: on ? 1 : 0 };
+      });
+    }
     return laid.edges.map((e) => toFlowEdge(e, lit, view?.kind === 'route'));
-  }, [laid, lit, view]);
+  }, [laid, lit, view, groupFlow]);
 
   const routes = overview?.routes ?? [];
+  const screens = overview?.screens ?? [];
   const totals = overview?.totals;
 
   if (overview && totals && totals.routes + totals.functions + totals.middleware + totals.dependencies === 0) {
@@ -249,7 +330,18 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         )}
         <select value={view ? encode(view) : ''} onChange={(e) => setView(decode(e.target.value))} title="What to show on the map">
           {groups.length > 0 && <option value="groups">Groups overview ({groups.length})</option>}
+          {screens.length > 0 && <option value="screens">Screens ({screens.length}) and the routes they call</option>}
           <option value="all">Everything{routes.length ? ` (${routes.length} routes)` : ''}</option>
+          {screens.length > 0 && (
+            <optgroup label="Screens">
+              {screens.map((s) => (
+                <option key={s.id} value={`screen:${s.id}`}>
+                  {s.name} · {s.callCount} backend {s.callCount === 1 ? 'call' : 'calls'}
+                  {s.suggested ? ' · suggested' : ''}
+                </option>
+              ))}
+            </optgroup>
+          )}
           {groups.length > 0 && (
             <optgroup label="Groups">
               {groups.map((g) => (
@@ -276,14 +368,29 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             Show unreached ({formatNumber(showAll ? laid.graph.nodes.length - visibleGraph(laid.graph, false).nodes.length : laid.hidden)})
           </label>
         )}
+        {view?.kind === 'screens' && (
+          <label className="map-check" title="Arrows from each screen to the screens it opens">
+            <input type="checkbox" checked={screenLinks} onChange={(e) => setScreenLinks(e.target.checked)} />
+            Screen links
+          </label>
+        )}
+        {view?.kind === 'screen' && (
+          <button className="secondary" onClick={() => setView({ kind: 'screens' })} title="Back to every screen">
+            ← Screens
+          </button>
+        )}
         <span className="map-spacer" />
         {laid && (
           <span className="muted map-count">
             {loading
               ? 'Laying out…'
               : laid.mode === 'groups'
-                ? `${formatNumber(laid.nodes.length)} groups · click one to open it`
-                : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows`}
+                ? laid.overview.screens.length
+                  ? `${formatNumber(laid.overview.screens.length)} screens · ${formatNumber(laid.overview.groups.length)} groups · click a screen to see the groups it reaches`
+                  : `${formatNumber(laid.nodes.length)} groups · click one to open it`
+                : view?.kind === 'screens'
+                  ? `${formatNumber(laid.nodes.length)} boxes · click a screen to see it end to end`
+                  : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows`}
           </span>
         )}
         <button className="secondary" onClick={() => void flow.fitView({ padding: 0.12, duration: 250 })} title="Fit the whole map in view">
@@ -317,13 +424,36 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
               setView({ kind: 'group', id: n.id });
               return;
             }
+            if (n.type === 'screenBox') {
+              clicked.current = n.id;
+              void request('selection.set', { nodeId: n.id });
+              // First click: grow the box to show its description and light the groups it reaches.
+              if (expanded !== n.id) {
+                setExpanded(n.id);
+                return;
+              }
+              // Second click: a screen opens end to end; App-wide shows in the Screens view, where its boxes are.
+              const isApp = (n as ScreenBoxFlowNode).data.screen.kind === 'app';
+              setView(isApp ? { kind: 'screens' } : { kind: 'screen', id: n.id });
+              return;
+            }
+            const kind = (n as CodeFlowNode).data.node.kind;
+            if (kind === 'missing') return;
             clicked.current = n.id;
             void request('selection.set', { nodeId: n.id });
+            // In the Screens view, a screen opens end to end: it, its components and the backend behind each call.
+            if (view?.kind === 'screens' && kind === 'screen') {
+              centreOn.current = n.id;
+              setView({ kind: 'screen', id: n.id });
+            }
           }}
           onNodeDoubleClick={(_, n) => {
             if (n.type === 'code') void request('node.openInEditor', { nodeId: n.id }).catch(() => undefined);
           }}
-          onPaneClick={() => void request('selection.set', { nodeId: null })}
+          onPaneClick={() => {
+            setExpanded(null);
+            void request('selection.set', { nodeId: null });
+          }}
           nodesConnectable={false}
           edgesFocusable={false}
           onlyRenderVisibleElements
@@ -336,10 +466,16 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           <MiniMap
             pannable
             zoomable
-            nodeClassName={(n) => (n.type === 'featureGroup' ? 'mini kind-group' : `mini kind-${(n as CodeFlowNode).data.node.kind}`)}
+            nodeClassName={(n) =>
+              n.type === 'featureGroup'
+                ? 'mini kind-group'
+                : n.type === 'screenBox'
+                  ? `mini kind-${(n as ScreenBoxFlowNode).data.screen.kind}`
+                  : `mini kind-${(n as CodeFlowNode).data.node.kind}`
+            }
           />
         </ReactFlow>
-        {legend && <Legend />}
+        {legend && <Legend frontend={screens.length > 0} />}
         {loading && !laid && <p className="muted map-message">Laying out the map…</p>}
       </div>
     </div>
@@ -351,16 +487,30 @@ function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge
   const classes = ['fm-edge', `kind-${e.kind}`, emphasis];
   if (e.isBackEdge) classes.push('back');
   if (e.fireAndForget) classes.push('later');
-  if (e.source === 'llm_inferred') classes.push('inferred');
+  if (e.source === 'llm_inferred' || e.match === 'unresolved') classes.push('inferred');
+  if (e.match === 'none' || e.match === 'unresolved') classes.push('missing');
+  const isCall = e.kind === 'http' && e.match !== undefined;
+  if (isCall && !e.label) classes.push('on-open');
   const chainStep = routeView && e.kind !== 'call';
+  const label = e.isBackEdge
+    ? 'loops back'
+    : e.fireAndForget
+      ? 'later'
+      : isCall
+        ? e.label ?? 'on open'
+        : e.kind === 'navigates'
+          ? e.label ?? undefined
+          : chainStep
+            ? String(e.seq)
+            : undefined;
   return {
     id: e.id,
     source: e.from,
     target: e.to,
-    type: e.isBackEdge ? 'default' : 'smoothstep',
+    type: e.isBackEdge || e.kind === 'navigates' ? 'default' : 'smoothstep',
     className: classes.join(' '),
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: 'var(--fm-edge)' },
-    label: e.isBackEdge ? 'loops back' : e.fireAndForget ? 'later' : chainStep ? String(e.seq) : undefined,
+    label,
     labelBgPadding: [4, 2],
     labelBgBorderRadius: 3,
     zIndex: emphasis === 'lit' ? 1 : 0,
@@ -471,8 +621,9 @@ function Search() {
   );
 }
 
-function Legend() {
+function Legend({ frontend }: { frontend: boolean }) {
   const kinds = ['route', 'middleware', 'dependency', 'function', 'db', 'external'] as const;
+  const frontendKinds = ['screen', 'component', 'app', 'missing'] as const;
   return (
     <div className="map-legend">
       <div className="legend-section">
@@ -482,7 +633,34 @@ function Legend() {
             {KIND_LABEL[k]}
           </div>
         ))}
+        {frontend &&
+          frontendKinds.map((k) => (
+            <div key={k} className="legend-row">
+              <span className={`legend-swatch kind-${k}`} />
+              {KIND_LABEL[k]}
+            </div>
+          ))}
       </div>
+      {frontend && (
+        <div className="legend-section">
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line http" /></svg>
+            Backend call, labelled with the action that makes it
+          </div>
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line renders" /></svg>
+            Shows a component
+          </div>
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line navigates" /></svg>
+            Opens another screen (Screen links)
+          </div>
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line missing" /></svg>
+            Calls a path no route matches
+          </div>
+        </div>
+      )}
       <div className="legend-section">
         <div className="legend-row">
           <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line" /></svg>

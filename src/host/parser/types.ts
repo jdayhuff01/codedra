@@ -4,16 +4,24 @@
 /** A small expression tree: only the shapes the resolvers need. Everything else is `other`. */
 export type Expr =
   | { k: 'str'; value: string }
-  /** Template or f-string. `parts` holds literal text, with null for each dynamic piece. */
-  | { k: 'tpl'; text: string; parts: (string | null)[] }
+  /**
+   * Template, f-string or string concatenation. `parts` holds literal text, with null for each dynamic
+   * piece; `subs` holds the dynamic pieces in order (JavaScript only).
+   */
+  | { k: 'tpl'; text: string; parts: (string | null)[]; subs?: Expr[] }
   | { k: 'id'; name: string }
   | { k: 'this' }
   | { k: 'mem'; obj: Expr; prop: string }
   | { k: 'call'; callee: Expr; args: Expr[]; kwargs: Record<string, Expr>; isNew: boolean }
   /** An inline function that is its own node (route handler, callback, object method). */
   | { k: 'fn'; key: string }
-  /** Object literal; `members` lists its keys. Methods inside are nodes keyed `var.member`. */
-  | { k: 'obj'; members: string[] }
+  /**
+   * Object literal; `members` lists its keys. Methods inside are nodes keyed `var.member`.
+   * JavaScript also keeps each key's value (`props`) and `...spread` sources.
+   */
+  | { k: 'obj'; members: string[]; props?: Record<string, Expr>; spreads?: Expr[] }
+  /** A JSX element used as a value, e.g. `element={<Home />}`. */
+  | { k: 'jsx'; name: string }
   | { k: 'list'; items: Expr[] }
   | { k: 'other'; text: string };
 
@@ -66,6 +74,31 @@ export interface FunctionInfo {
   /** Python decorators, e.g. `@router.get("/path")`. */
   decorators: Expr[];
   locals: Record<string, LocalBinding>;
+  /** JavaScript: the function's own body contains JSX (spec §4e step 2). */
+  returnsJsx?: boolean;
+  /** JavaScript: the context passed to `useContext(X)` in this function, e.g. `AuthContext`. */
+  contextOf?: string | null;
+}
+
+/** A JSX element (or a React Router route object), spec §4e step 2. */
+export interface JsxRecord {
+  /** Key of the function the element is in, or `<module>`. */
+  owner: string;
+  /** Element name as written: `AlbumCard`, `Stack.Screen`, `TouchableOpacity`, `button`. */
+  name: string;
+  line: number;
+  offset: number;
+  props: JsxProp[];
+  /** Visible text: a `title`/`accessibilityLabel` prop, or the first text inside the element. */
+  label: string | null;
+  /** Index (in `ParsedFile.jsx`) of the enclosing element, for nested `<Route>`s. */
+  parent: number | null;
+}
+
+export interface JsxProp {
+  name: string;
+  value: Expr;
+  line: number;
 }
 
 export interface ClassInfo {
@@ -122,6 +155,8 @@ export interface ParsedFile {
   /** Top-level variables. */
   bindings: Record<string, LocalBinding>;
   calls: CallSite[];
+  /** JavaScript: JSX elements and route objects, in source order. */
+  jsx?: JsxRecord[];
 }
 
 export const MODULE_KEY = '<module>';

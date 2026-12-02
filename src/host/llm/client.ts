@@ -11,7 +11,9 @@ import type {
 } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { costUsd, type TokenUsage } from './pricing';
 
-export type LlmPurpose = 'brief' | 'gap_fill' | 'describe_node' | 'describe_group' | 'describe_flow' | 'impact_review' | 'group_features';
+export type LlmPurpose =
+  | 'brief' | 'gap_fill' | 'describe_node' | 'describe_group' | 'describe_flow' | 'impact_review' | 'group_features'
+  | 'describe_screen';
 export type Effort = 'low' | 'medium' | 'high';
 
 /** Sends one request. Swapped for a fake in tests, and for the gateway in Phase 2. */

@@ -237,6 +237,8 @@ export function exprText(e: Expr): string {
       return `{ ${e.members.join(', ')} }`;
     case 'list':
       return `[${e.items.map(exprText).join(', ')}]`;
+    case 'jsx':
+      return `<${e.name} />`;
     case 'other':
       return e.text;
   }

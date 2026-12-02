@@ -23,6 +23,10 @@ const MAX_TARGET_LINES = 200;
 const MAX_CALLEE_LINES = 120;
 const MAX_CALLEES_WITH_CODE = 6;
 const MAX_FLOWS = 3;
+/** Screens are longer than functions: most of a screen is what it draws. */
+const MAX_FRONTEND_LINES = 300;
+const MAX_HELPERS = 8;
+const MAX_ROUTES = 4;
 /** App brief sections that help an agent understand a change; the rest is left out. */
 const BRIEF_SECTIONS = ['What it is', 'Domain terms', "How it's built", 'Data', 'Conventions'];
 
@@ -36,6 +40,7 @@ export async function buildHandoff(reader: MapReader, root: string, targetId: st
   const detail = reader.node(targetId);
   if (!detail) throw new Error('That box is no longer on the map. Rescan and try again.');
   const n = detail.node;
+  if (detail.frontend) return buildFrontendHandoff(reader, root, detail, prompt);
   const isRoute = n.kind === 'route';
   const request = prompt.trim();
   const parts: string[] = [];
@@ -123,6 +128,102 @@ export async function buildHandoff(reader: MapReader, root: string, targetId: st
   );
 
   return { markdown: `${parts.join('\n\n')}\n`, targetType: isRoute ? 'flow' : 'node', title: isRoute ? `${n.httpMethod} ${n.routePath}` : n.name };
+}
+
+/**
+ * A screen, component or App-wide (spec §4e step 11): its code, its components, the helpers it calls
+ * the backend through, and the backend flow behind each route it calls, so the agent can change both
+ * ends at once.
+ */
+async function buildFrontendHandoff(reader: MapReader, root: string, detail: NodeDetail, prompt: string): Promise<HandoffPackage> {
+  const n = detail.node;
+  const fe = detail.frontend!;
+  const request = prompt.trim();
+  const kindName = n.kind === 'screen' ? 'screen' : n.kind === 'component' ? 'component' : 'App-wide code';
+  const parts: string[] = [
+    `# Change request: ${firstLine(request)}`,
+    `Prepared by FlowMap from its map of this codebase (${new Date().toISOString().slice(0, 10)}). The map is built from the code, but read the files to confirm before you change anything.`,
+    `## The request\n\n${request}`,
+  ];
+
+  const registered = n.screenNames?.length ? ` (registered as ${n.screenNames.map((s) => `\`${s}\``).join(', ')})` : '';
+  const where =
+    n.kind === 'app'
+      ? `**App-wide** code: it runs whichever screen is open. It is made of: ${n.signature ?? '?'}.`
+      : `The ${kindName} **${n.name}**${registered}${n.filePath ? ` in \`${n.filePath}:${n.startLine}-${n.endLine}\`` : ''}.`;
+  parts.push(`## Where\n\n${where}`);
+
+  const what: string[] = [];
+  if (n.description) what.push(n.description);
+  if (n.descriptionStatus !== 'done') what.push('_This description may be out of date: the code changed since it was written._');
+  if (n.kind === 'component' && n.inputsDesc?.length) what.push(`Props:\n${n.inputsDesc.map((p) => `- \`${p.name}\`: ${p.meaning}`).join('\n')}`);
+  if (what.length) parts.push(`## What it does now\n\n${what.join('\n\n')}`);
+
+  // What the user can do here, and what each action asks the backend for.
+  if (fe.calls.length) {
+    const byLabel = new Map<string, typeof fe.calls>();
+    for (const c of fe.calls) byLabel.set(c.label, [...(byLabel.get(c.label) ?? []), c]);
+    const lines: string[] = [];
+    for (const [label, calls] of byLabel) {
+      lines.push(`- **${label}**`);
+      for (const c of calls) {
+        const target = c.routeName ?? (c.externalName ? `${c.externalName} (external service)` : `${c.method ?? ''} ${c.path ?? '?'} (no backend route matches this path)`);
+        const via = c.via.length ? ` via ${c.via.map((v) => `\`${v.name}\``).join(' → ')}` : '';
+        const inside = c.componentName && c.fromId !== n.id ? ` (in ${c.componentName})` : '';
+        const evidence = c.evidenceFile ? ` [\`${c.evidenceFile}:${c.evidenceLine}\`]` : '';
+        lines.push(`  - ${target}${inside}${via}${evidence}`);
+      }
+    }
+    parts.push(`## Backend calls it makes\n\n${lines.join('\n')}`);
+  }
+  if (fe.opens.length) parts.push(`## Screens it opens\n\n${fe.opens.map((o) => `- ${o.name}${o.label ? ` ("${o.label}")` : ''}`).join('\n')}`);
+
+  // Code: its own, its components', and the helpers its calls go through.
+  const code: string[] = [];
+  if (n.filePath) {
+    const own = await codeBlock(reader, root, n.id, n.name, MAX_FRONTEND_LINES);
+    if (own) code.push(own);
+  }
+  for (const c of fe.shows.slice(0, MAX_CALLEES_WITH_CODE)) {
+    const block = await codeBlock(reader, root, c.nodeId, `${c.name} (component it shows)`, MAX_CALLEE_LINES, reader.node(c.nodeId)?.node.description ?? null);
+    if (block) code.push(block);
+  }
+  const helpers = uniqueBy(fe.calls.flatMap((c) => c.via), (v) => v.id).filter((v) => reader.location(v.id));
+  for (const h of helpers.slice(0, MAX_HELPERS)) {
+    const block = await codeBlock(reader, root, h.id, `${h.name} (helper the calls go through)`, MAX_CALLEE_LINES);
+    if (block) code.push(block);
+  }
+  if (code.length) parts.push(`## Code\n\n${code.join('\n\n')}`);
+
+  // The backend behind each route it calls.
+  const routeIds = uniqueBy(fe.calls.filter((c) => c.routeId), (c) => c.routeId!).map((c) => c.routeId!);
+  const flows = routeIds.slice(0, MAX_ROUTES).map((id) => reader.flow(id)).filter((f): f is FlowInfo => Boolean(f));
+  if (flows.length) {
+    const blocks: string[] = [];
+    for (const f of flows) {
+      blocks.push(renderFlow(f, ''));
+      const handler = f.steps.find((s) => s.depth === 0 && s.edgeKind === 'handler');
+      if (handler) {
+        const block = await codeBlock(reader, root, handler.toId, `${handler.toName} (handler of ${f.name})`, MAX_CALLEE_LINES);
+        if (block) blocks.push(block);
+      }
+    }
+    const more = routeIds.length > MAX_ROUTES ? `\n\nIt also calls: ${routeIds.slice(MAX_ROUTES).map((id) => reader.node(id)?.node.name ?? id).join(', ')}.` : '';
+    parts.push(`## The backend behind it\n\n${blocks.join('\n\n')}${more}`);
+  }
+
+  const brief = await briefExcerpt(root);
+  if (brief) parts.push(`## About the app (from FlowMap's app brief)\n\n${brief}`);
+  parts.push(
+    [
+      '## Notes',
+      '',
+      '- Keep the change focused on the request. If it needs the backend to change too, change both ends and keep the request and response shapes in step.',
+      '- The code above was read from disk when this was prepared; the files are the source of truth.',
+      '- FlowMap updates its map when files are saved, so there is no need to edit anything under `.flowmap/`.',
+    ].join('\n'),
+  );
+  return { markdown: `${parts.join('\n\n')}\n`, targetType: 'node', title: n.name };
 }
 
 /** Saves the package and records the hand-off. Returns the path relative to the workspace root. */

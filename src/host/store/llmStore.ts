@@ -7,6 +7,9 @@ import { now } from './store';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
 
+/** Frontend kinds: described by their own pass (spec §4e step 9), never by the function describer or grouping. */
+const FRONTEND_KINDS_SQL = "'screen', 'component', 'app', 'ui_helper'";
+
 export interface DescribeTarget {
   id: string;
   kind: string;
@@ -27,6 +30,33 @@ export interface DescribeTarget {
   description: string | null;
   inputsDesc: { name: string; meaning: string }[];
   outputsDesc: { name: string; meaning: string }[];
+}
+
+export interface FrontendBox {
+  id: string;
+  kind: 'screen' | 'component' | 'app';
+  name: string;
+  filePath: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  /** For App-wide: the components it stands for. */
+  signature: string | null;
+  params: { name: string; type: string | null }[];
+  bodyHash: string | null;
+  status: string;
+  staleReason: string | null;
+  description: string | null;
+  screenNames: string[];
+  reachable: boolean;
+}
+
+export interface FrontendCallInfo {
+  triggerKind: 'open' | 'action';
+  triggerKey: string;
+  label: string;
+  /** `POST /reviews`, or a service or unmatched path. */
+  target: string;
+  targetDescription: string | null;
 }
 
 export interface EdgeInfo {
@@ -148,7 +178,7 @@ export class LlmStore {
               n.throws_json, n.is_async, n.scc_id, n.body_hash, n.description_status, n.stale_reason, n.description,
               n.description_body_hash, n.inputs_desc_json, n.outputs_desc_json
        FROM nodes n LEFT JOIN files f ON f.id = n.file_id
-       WHERE n.project_id = ? AND n.kind NOT IN ('route', 'db', 'external')`,
+       WHERE n.project_id = ? AND n.kind NOT IN ('route', 'db', 'external', ${FRONTEND_KINDS_SQL})`,
       [projectId],
     ) as Row[]).map((r) => {
       // A description written for older code counts as stale even if nothing marked it.
@@ -198,10 +228,10 @@ export class LlmStore {
    * Marked stale, not rewritten; `FlowMap: Refresh Descriptions` rewrites them when the user chooses.
    */
   markAllStaleForBrief(projectId: string): number {
-    const row = this.db.get("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external')", [projectId]) as Row | null;
+    const row = this.db.get("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external', 'ui_helper')", [projectId]) as Row | null;
     this.transaction(() => {
       this.db.run(
-        "UPDATE nodes SET description_status = 'stale', stale_reason = 'brief_changed' WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external')",
+        "UPDATE nodes SET description_status = 'stale', stale_reason = 'brief_changed' WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external', 'ui_helper')",
         [projectId],
       );
       this.db.run("UPDATE flows SET summary_status = 'stale' WHERE project_id = ? AND summary_status = 'done'", [projectId]);
@@ -347,15 +377,15 @@ export class LlmStore {
     this.db.run('UPDATE unresolved_calls SET status = ? WHERE id = ?', [status, id]);
   }
 
-  insertInferredEdge(projectId: string, e: { from: string; to: string; callLine: number; callText: string }): void {
+  insertInferredEdge(projectId: string, e: { from: string; to: string; callLine: number; callText: string; kind?: 'call' | 'http' }): void {
     const ts = now();
     // A separate key space from parser edges (`from→to#n`), so a later parser match can never collide.
     const key = `llm:${e.from}→${e.to}@${e.callLine}`;
     this.db.run(
       `INSERT OR IGNORE INTO edges (id, edge_key, project_id, from_node_id, to_node_id, kind, seq, call_line, call_text, args_json,
          resolved_by, source, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'call', 0, ?, ?, '[]', 'llm', 'llm_inferred', ?, ?)`,
-      [randomUUID(), key, projectId, e.from, e.to, e.callLine, e.callText, ts, ts],
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, '[]', 'llm', 'llm_inferred', ?, ?)`,
+      [randomUUID(), key, projectId, e.from, e.to, e.kind ?? 'call', e.callLine, e.callText, ts, ts],
     );
   }
 
@@ -384,6 +414,92 @@ export class LlmStore {
     });
   }
 
+  // ---- frontend boxes (spec §4e step 9) ----
+
+  /** Screens, components and App-wide, with what's needed to describe them. */
+  frontendBoxes(projectId: string): FrontendBox[] {
+    return (this.db.all(
+      `SELECT n.id, n.kind, n.name, f.path AS file_path, n.start_line, n.end_line, n.signature, n.params_json, n.body_hash,
+              n.description_status, n.stale_reason, n.description, n.description_body_hash, n.screen_names_json, n.frontend_reachable
+       FROM nodes n LEFT JOIN files f ON f.id = n.file_id
+       WHERE n.project_id = ? AND n.kind IN ('screen', 'component', 'app')
+       ORDER BY n.kind, n.name`,
+      [projectId],
+    ) as Row[]).map((r) => {
+      const outdated = r.description_status === 'done' && r.description_body_hash !== r.body_hash;
+      return {
+        id: String(r.id),
+        kind: String(r.kind) as FrontendBox['kind'],
+        name: String(r.name),
+        filePath: str(r.file_path),
+        startLine: num(r.start_line),
+        endLine: num(r.end_line),
+        signature: str(r.signature),
+        params: json(r.params_json) ?? [],
+        bodyHash: str(r.body_hash),
+        status: outdated ? 'stale' : String(r.description_status),
+        staleReason: outdated ? 'code_changed' : str(r.stale_reason),
+        description: str(r.description),
+        screenNames: json(r.screen_names_json) ?? [],
+        reachable: r.frontend_reachable === null ? true : Number(r.frontend_reachable) === 1,
+      };
+    });
+  }
+
+  /** Each box's backend calls, with the route's summary, for describing it. */
+  frontendCallsFor(projectId: string): Map<string, FrontendCallInfo[]> {
+    const out = new Map<string, FrontendCallInfo[]>();
+    for (const r of this.db.all(
+      `SELECT c.from_node_id, c.trigger_kind, c.trigger_key, c.action_label, c.method, c.path_pattern, c.path_as_written, c.match,
+              rt.name AS route_name, rt.description AS route_description, ex.name AS external_name
+       FROM frontend_calls c
+       LEFT JOIN nodes rt ON rt.id = c.route_node_id
+       LEFT JOIN nodes ex ON ex.id = c.external_node_id
+       WHERE c.project_id = ?
+       ORDER BY c.trigger_kind DESC, c.call_line`,
+      [projectId],
+    ) as Row[]) {
+      const from = String(r.from_node_id);
+      const list = out.get(from) ?? [];
+      list.push({
+        triggerKind: String(r.trigger_kind) as 'open' | 'action',
+        triggerKey: String(r.trigger_key),
+        label: String(r.action_label),
+        target: str(r.route_name) ?? (r.external_name ? `${String(r.external_name)} (external service)` : `${str(r.method) ?? ''} ${str(r.path_pattern) ?? str(r.path_as_written) ?? '?'} (no matching route)`),
+        targetDescription: str(r.route_description),
+      });
+      out.set(from, list);
+    }
+    return out;
+  }
+
+  /** `renders` edges: box → component. */
+  rendersEdges(projectId: string): { from: string; to: string }[] {
+    return (this.db.all("SELECT from_node_id, to_node_id FROM edges WHERE project_id = ? AND kind = 'renders'", [projectId]) as Row[]).map((r) => ({
+      from: String(r.from_node_id),
+      to: String(r.to_node_id),
+    }));
+  }
+
+  /** A screen's or component's description, its props' meanings, and plain-English names for its actions. */
+  writeFrontendDescription(
+    nodeId: string,
+    bodyHash: string | null,
+    d: { description: string; props: { name: string; meaning: string }[]; actions: { key: string; label: string }[] },
+  ): void {
+    this.transaction(() => {
+      this.db.run(
+        `UPDATE nodes SET description = ?, inputs_desc_json = ?, description_body_hash = ?, description_status = 'done',
+           stale_reason = NULL, updated_at = ? WHERE id = ?`,
+        [d.description, JSON.stringify(d.props), bodyHash, now(), nodeId],
+      );
+      for (const a of d.actions) {
+        const label = a.label.trim().slice(0, 60);
+        if (label) this.db.run('UPDATE frontend_calls SET action_label_llm = ? WHERE from_node_id = ? AND trigger_key = ?', [label, nodeId, a.key]);
+      }
+    });
+  }
+
   // ---- feature groups ----
 
   /** What grouping needs: routes with their summaries and handlers, functions, and each route's reach. */
@@ -400,7 +516,7 @@ export class LlmStore {
     ) as Row[]).map((r) => ({ id: String(r.id), name: String(r.name), description: str(r.description), handler: str(r.handler) }));
     const functions = (this.db.all(
       `SELECT n.id, n.name, n.description, f.path AS file_path FROM nodes n LEFT JOIN files f ON f.id = n.file_id
-       WHERE n.project_id = ? AND n.kind NOT IN ('route', 'db', 'external') ORDER BY f.path, n.start_line`,
+       WHERE n.project_id = ? AND n.kind NOT IN ('route', 'db', 'external', ${FRONTEND_KINDS_SQL}) ORDER BY f.path, n.start_line`,
       [projectId],
     ) as Row[]).map((r) => ({ id: String(r.id), name: String(r.name), filePath: str(r.file_path), description: str(r.description) }));
     const reach = new Map<string, Set<string>>();

@@ -27,11 +27,13 @@
       { "command": "flowmap.openAppBrief", "title": "Open App Brief", "category": "FlowMap" },
       { "command": "flowmap.refreshDescriptions", "title": "Update Descriptions", "category": "FlowMap", "icon": "$(sparkle)" },
       { "command": "flowmap.revealNode", "title": "Reveal on Map", "category": "FlowMap" },
-      { "command": "flowmap.showRoute", "title": "Show Route on Map", "category": "FlowMap" }
+      { "command": "flowmap.showRoute", "title": "Show Route on Map", "category": "FlowMap" },
+      { "command": "flowmap.showScreen", "title": "Show Screen on Map", "category": "FlowMap" }
     ],
     "menus": {
       "commandPalette": [
         { "command": "flowmap.showRoute", "when": "false" },
+        { "command": "flowmap.showScreen", "when": "false" },
         { "command": "flowmap.revealNode", "when": "editorIsOpen" }
       ],
       "editor/context": [

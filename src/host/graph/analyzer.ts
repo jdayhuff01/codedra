@@ -30,6 +30,8 @@ function adjacency(graph: ParserGraph): Map<string, GraphEdge[]> {
   const out = new Map<string, GraphEdge[]>();
   for (const e of graph.edges) {
     if (!graph.nodes.has(e.from) || !graph.nodes.has(e.to)) continue;
+    // Moving between screens isn't calling: Feed → Album → Review → Album is not a cycle to describe together.
+    if (e.kind === 'navigates') continue;
     const list = out.get(e.from) ?? [];
     list.push(e);
     out.set(e.from, list);

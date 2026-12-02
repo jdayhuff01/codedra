@@ -77,7 +77,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const routesTree = new RoutesTreeProvider(() => {
     const w = existingWs();
-    return w ? { routes: w.store.getOverview(w.project.id).routes, groups: w.reader.groups(w.project.id).groups } : null;
+    if (!w) return null;
+    const overview = w.store.getOverview(w.project.id);
+    return { routes: overview.routes, screens: overview.screens, groups: w.reader.groups(w.project.id).groups };
   });
   const routesView = vscode.window.createTreeView(RoutesTreeProvider.viewId, { treeDataProvider: routesTree, showCollapseAll: true });
 
@@ -186,6 +188,10 @@ export function activate(context: vscode.ExtensionContext): void {
       show('map', { routeId });
       ui.setSelection(routeId);
     },
+    showScreen: (screenId) => {
+      show('map', { screenId });
+      ui.setSelection(screenId);
+    },
     showMap: () => {
       show('map');
       // An already-open map centres on the selection when it hears about it again.
@@ -270,6 +276,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('flowmap.openAppBrief', () => ui.openBrief()),
     vscode.commands.registerCommand('flowmap.refreshDescriptions', () => updateDescriptions()),
     vscode.commands.registerCommand('flowmap.showRoute', (routeId: string) => ui.showRoute(routeId)),
+    vscode.commands.registerCommand('flowmap.showScreen', (screenId: string) => ui.showScreen(screenId)),
     vscode.commands.registerCommand('flowmap.revealNode', () => {
       const w = requireWs();
       const editor = vscode.window.activeTextEditor;

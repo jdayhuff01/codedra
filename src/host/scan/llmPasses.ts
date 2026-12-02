@@ -11,6 +11,7 @@ import { BRIEF_PATH, ensureBrief } from '../llm/briefAgent';
 import { LlmClient, type Transport } from '../llm/client';
 import { clearCodeCache } from '../llm/code';
 import { describeAll, inScope } from '../llm/describer';
+import { describeFrontend, frontendNeedsDescribing } from '../llm/frontendDescriber';
 import { buildDigest } from '../llm/digest';
 import { runGapFill } from '../llm/gapFill';
 import { groupFeatures } from '../llm/grouper';
@@ -116,7 +117,8 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
 
   // Gap fill on calls not settled yet, each proposal checked against the code before it's saved.
   o.onStage('gap_fill');
-  const routePaths = new Map(reader.graph(project.id, null).nodes.filter((n) => n.kind === 'route').map((n) => [n.id, n.routePath ?? '']));
+  const routeNodes = reader.graph(project.id, null).nodes.filter((n) => n.kind === 'route');
+  const routePaths = new Map(routeNodes.map((n) => [n.id, n.routePath ?? '']));
   const gaps = await runGapFill({
     llm,
     store: llmStore,
@@ -125,6 +127,7 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     model: setup.models.brief,
     brief: brief.text,
     routePaths,
+    routes: routeNodes.map((n) => ({ id: n.id, method: n.httpMethod ?? 'GET', path: n.routePath ?? '', filePath: n.filePath, line: n.startLine })),
     signal,
     onProgress: (done, total) => o.onProgress('gap_fill', done, total),
   });
@@ -142,7 +145,8 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
   const fresh = nodes.filter((n) => inScope(n, 'new')).length;
   // Changed functions with a description always go through the review, whatever the scope.
   const changed = nodes.filter((n) => n.status === 'stale' && n.staleReason === 'code_changed' && n.description);
-  if (!(await approve(fresh + changed.length))) {
+  const frontendTodo = llmStore.frontendBoxes(project.id).filter((b) => frontendNeedsDescribing(b, scope)).length;
+  if (!(await approve(fresh + changed.length + frontendTodo))) {
     result.skipped = 'declined';
     return result;
   }
@@ -169,6 +173,21 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
   result.described = first.described + rest.described;
   result.descriptionsFailed = rest.failed;
   result.flowsSummarized = rest.flows;
+
+  // Screens, components and App-wide: after the flows, so each backend call comes with its route's summary.
+  const frontend = await describeFrontend({
+    llm,
+    store: llmStore,
+    projectId: project.id,
+    root,
+    model: setup.models.describe,
+    brief: brief.text,
+    scope,
+    signal,
+    onProgress: (done, total) => o.onProgress('describing', done, total),
+  });
+  result.described += frontend.described;
+  result.descriptionsFailed += frontend.failed;
   llmStore.setScanCounts(scanId, { nodesDescribed: llmStore.countDescribed(project.id) });
 
   o.onStage('grouping');

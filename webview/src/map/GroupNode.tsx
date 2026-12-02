@@ -1,7 +1,7 @@
 // One feature group in the Groups view: name, description, and how much is in it.
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { memo } from 'react';
-import type { FeatureGroup } from '../../../src/shared/protocol';
+import type { FeatureGroup, GroupsOverview } from '../../../src/shared/protocol';
 
 export const GROUP_WIDTH = 260;
 export const GROUP_HEIGHT = 96;
@@ -29,3 +29,41 @@ function GroupNodeView({ data }: NodeProps<GroupFlowNode>) {
 export const GROUP_COLORS = 8;
 
 export const GroupNode = memo(GroupNodeView);
+
+// ---- A screen on the left of the Groups view (spec §4e) ----
+
+export const SCREEN_BOX_WIDTH = 220;
+export const SCREEN_BOX_HEIGHT = 64;
+
+/** `expanded`: clicked once, so it shows its description; a second click opens it. */
+export type ScreenBoxData = { screen: GroupsOverview['screens'][number]; expanded?: boolean };
+export type ScreenBoxFlowNode = Node<ScreenBoxData, 'screenBox'>;
+
+function ScreenBoxView({ data }: NodeProps<ScreenBoxFlowNode>) {
+  const s = data.screen;
+  const isApp = s.kind === 'app';
+  return (
+    <div
+      className={`fm-screen-box kind-${s.kind}${data.expanded ? ' expanded' : ''}`}
+      style={{ width: SCREEN_BOX_WIDTH, ...(data.expanded ? { minHeight: SCREEN_BOX_HEIGHT } : { height: SCREEN_BOX_HEIGHT }) }}
+      title={data.expanded ? undefined : s.description ?? (isApp ? 'Code that runs whichever screen is open' : s.name)}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <div className="fm-screen-box-name">
+        <span className="fm-tag">{isApp ? 'app' : 'screen'}</span> {s.name}
+      </div>
+      {data.expanded && (
+        <div className={`fm-screen-box-desc${s.description ? '' : ' muted'}`}>
+          {s.description ?? (isApp ? 'Code that runs whichever screen is open. ' : '') + 'Not described yet: run Update to describe it.'}
+        </div>
+      )}
+      <div className="fm-group-counts">
+        {s.calls} backend {s.calls === 1 ? 'call' : 'calls'}
+      </div>
+      {data.expanded && <div className="fm-screen-box-hint">Click again to {isApp ? 'see its parts' : 'open it end to end'}</div>}
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </div>
+  );
+}
+
+export const ScreenBox = memo(ScreenBoxView);

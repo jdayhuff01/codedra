@@ -4,6 +4,11 @@
 export interface Migration {
   version: number;
   sql: string;
+  /**
+   * Run with foreign keys off (checked afterwards), for migrations that rebuild a table other tables
+   * point at. Dropping `nodes` with foreign keys on would cascade-delete every edge.
+   */
+  rebuildsTables?: boolean;
 }
 
 export const MIGRATIONS: readonly Migration[] = [
@@ -244,6 +249,173 @@ export const MIGRATIONS: readonly Migration[] = [
       DROP TABLE llm_calls;
       ALTER TABLE llm_calls_v3 RENAME TO llm_calls;
       CREATE INDEX idx_llm_calls_scan ON llm_calls (scan_id);
+    `,
+  },
+  {
+    // Build step 7 (frontend mapping, spec §4e). New node kinds, edge kinds, an unresolved reason and an
+    // LLM purpose: their CHECK constraints can't be altered, so nodes, edges, unresolved_calls and
+    // llm_calls are rebuilt (foreign keys off, so nothing cascades). Then the frontend columns and
+    // frontend_calls.
+    version: 4,
+    rebuildsTables: true,
+    sql: /* sql */ `
+      CREATE TABLE nodes_v4 (
+        id                    TEXT PRIMARY KEY,
+        symbol_key            TEXT NOT NULL,
+        project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        file_id               TEXT REFERENCES files(id) ON DELETE CASCADE,
+        kind                  TEXT NOT NULL CHECK (kind IN ('route', 'middleware', 'dependency', 'function', 'method', 'db', 'external', 'job',
+                                                            'screen', 'component', 'app', 'ui_helper')),
+        layer                 INTEGER NOT NULL,
+        name                  TEXT NOT NULL,
+        http_method           TEXT,
+        route_path            TEXT,
+        route_path_resolved   INTEGER,
+        start_line            INTEGER,
+        end_line              INTEGER,
+        signature             TEXT,
+        params_json           TEXT,
+        returns_type          TEXT,
+        throws_json           TEXT,
+        is_async              INTEGER NOT NULL DEFAULT 0,
+        is_exported           INTEGER NOT NULL DEFAULT 0,
+        body_hash             TEXT,
+        body_sig              TEXT,
+        scc_id                TEXT,
+        feature_group_id      TEXT REFERENCES feature_groups(id) ON DELETE SET NULL,
+        group_source          TEXT CHECK (group_source IN ('derived', 'llm', 'user')),
+        source                TEXT NOT NULL CHECK (source IN ('parser', 'llm_inferred')),
+        evidence_line         INTEGER,
+        description           TEXT,
+        inputs_desc_json      TEXT,
+        outputs_desc_json     TEXT,
+        description_body_hash TEXT,
+        description_status    TEXT NOT NULL DEFAULT 'pending' CHECK (description_status IN ('pending', 'done', 'stale', 'failed')),
+        stale_reason          TEXT CHECK (stale_reason IN ('code_changed', 'neighbor_changed', 'brief_changed')),
+        frontend_app          TEXT,
+        screen_names_json     TEXT,
+        screen_source         TEXT CHECK (screen_source IN ('navigation', 'suggested')),
+        frontend_reachable    INTEGER,
+        created_at            TEXT NOT NULL,
+        updated_at            TEXT NOT NULL,
+        UNIQUE (project_id, symbol_key)
+      );
+      INSERT INTO nodes_v4 (id, symbol_key, project_id, file_id, kind, layer, name, http_method, route_path, route_path_resolved,
+          start_line, end_line, signature, params_json, returns_type, throws_json, is_async, is_exported, body_hash, body_sig,
+          scc_id, feature_group_id, group_source, source, evidence_line, description, inputs_desc_json, outputs_desc_json,
+          description_body_hash, description_status, stale_reason, created_at, updated_at)
+        SELECT id, symbol_key, project_id, file_id, kind, layer, name, http_method, route_path, route_path_resolved,
+          start_line, end_line, signature, params_json, returns_type, throws_json, is_async, is_exported, body_hash, body_sig,
+          scc_id, feature_group_id, group_source, source, evidence_line, description, inputs_desc_json, outputs_desc_json,
+          description_body_hash, description_status, stale_reason, created_at, updated_at
+        FROM nodes;
+      DROP TABLE nodes;
+      ALTER TABLE nodes_v4 RENAME TO nodes;
+      CREATE INDEX idx_nodes_body_hash ON nodes (project_id, body_hash);
+      CREATE INDEX idx_nodes_file      ON nodes (project_id, file_id);
+      CREATE INDEX idx_nodes_kind      ON nodes (project_id, kind);
+      CREATE INDEX idx_nodes_scc       ON nodes (scc_id);
+      CREATE INDEX idx_nodes_group     ON nodes (feature_group_id);
+
+      CREATE TABLE edges_v4 (
+        id                       TEXT PRIMARY KEY,
+        edge_key                 TEXT NOT NULL,
+        project_id               TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        from_node_id             TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        to_node_id               TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        kind                     TEXT NOT NULL CHECK (kind IN ('call', 'handler', 'middleware', 'dependency', 'renders', 'http', 'navigates')),
+        seq                      INTEGER NOT NULL DEFAULT 0,
+        call_line                INTEGER,
+        call_text                TEXT,
+        args_json                TEXT,
+        data_desc                TEXT,
+        condition                TEXT,
+        is_async_fire_and_forget INTEGER NOT NULL DEFAULT 0,
+        is_back_edge             INTEGER NOT NULL DEFAULT 0,
+        resolved_by              TEXT CHECK (resolved_by IN ('parser', 'imports', 'definition_provider', 'llm')),
+        source                   TEXT NOT NULL CHECK (source IN ('parser', 'llm_inferred')),
+        trigger_json             TEXT,
+        created_at               TEXT NOT NULL,
+        updated_at               TEXT NOT NULL,
+        UNIQUE (project_id, edge_key)
+      );
+      INSERT INTO edges_v4 (id, edge_key, project_id, from_node_id, to_node_id, kind, seq, call_line, call_text, args_json,
+          data_desc, condition, is_async_fire_and_forget, is_back_edge, resolved_by, source, created_at, updated_at)
+        SELECT id, edge_key, project_id, from_node_id, to_node_id, kind, seq, call_line, call_text, args_json,
+          data_desc, condition, is_async_fire_and_forget, is_back_edge, resolved_by, source, created_at, updated_at
+        FROM edges;
+      DROP TABLE edges;
+      ALTER TABLE edges_v4 RENAME TO edges;
+      CREATE INDEX idx_edges_from ON edges (from_node_id);
+      CREATE INDEX idx_edges_to   ON edges (to_node_id);
+
+      CREATE TABLE unresolved_calls_v4 (
+        id           TEXT PRIMARY KEY,
+        project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        from_node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        call_line    INTEGER NOT NULL,
+        call_text    TEXT NOT NULL,
+        reason       TEXT NOT NULL CHECK (reason IN ('dynamic_target', 'unknown_import', 'unknown_receiver_type', 'dynamic_route_prefix', 'dynamic_url')),
+        status       TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved', 'gave_up'))
+      );
+      INSERT INTO unresolved_calls_v4 SELECT id, project_id, from_node_id, call_line, call_text, reason, status FROM unresolved_calls;
+      DROP TABLE unresolved_calls;
+      ALTER TABLE unresolved_calls_v4 RENAME TO unresolved_calls;
+      CREATE INDEX idx_unresolved_status ON unresolved_calls (project_id, status);
+
+      CREATE TABLE llm_calls_v4 (
+        id                 TEXT PRIMARY KEY,
+        project_id         TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        scan_id            TEXT REFERENCES scans(id) ON DELETE SET NULL,
+        purpose            TEXT NOT NULL CHECK (purpose IN ('brief', 'gap_fill', 'describe_node', 'describe_group', 'describe_flow',
+                                                            'impact_review', 'group_features', 'describe_screen')),
+        target_id          TEXT,
+        provider           TEXT NOT NULL,
+        model              TEXT NOT NULL,
+        input_tokens       INTEGER NOT NULL DEFAULT 0,
+        output_tokens      INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd           REAL NOT NULL DEFAULT 0,
+        latency_ms         INTEGER,
+        status             TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+        error              TEXT,
+        created_at         TEXT NOT NULL
+      );
+      INSERT INTO llm_calls_v4 SELECT * FROM llm_calls;
+      DROP TABLE llm_calls;
+      ALTER TABLE llm_calls_v4 RENAME TO llm_calls;
+      CREATE INDEX idx_llm_calls_scan ON llm_calls (scan_id);
+
+      ALTER TABLE projects ADD COLUMN frontend_apps_json TEXT NOT NULL DEFAULT '[]';
+
+      CREATE TABLE frontend_calls (
+        id                TEXT PRIMARY KEY,
+        call_key          TEXT NOT NULL,
+        project_id        TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        from_node_id      TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        route_node_id     TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+        external_node_id  TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+        helper_node_id    TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+        method            TEXT,
+        path_as_written   TEXT,
+        path_pattern      TEXT,
+        trigger_kind      TEXT NOT NULL CHECK (trigger_kind IN ('open', 'action')),
+        trigger_key       TEXT NOT NULL,
+        action_label      TEXT NOT NULL,
+        action_label_llm  TEXT,
+        via_json          TEXT NOT NULL DEFAULT '[]',
+        call_line         INTEGER,
+        evidence_file     TEXT,
+        evidence_line     INTEGER,
+        match             TEXT NOT NULL CHECK (match IN ('exact', 'inferred', 'none', 'unresolved', 'external')),
+        source            TEXT NOT NULL DEFAULT 'parser' CHECK (source IN ('parser', 'llm_inferred')),
+        created_at        TEXT NOT NULL,
+        updated_at        TEXT NOT NULL,
+        UNIQUE (project_id, call_key)
+      );
+      CREATE INDEX idx_frontend_calls_from  ON frontend_calls (project_id, from_node_id);
+      CREATE INDEX idx_frontend_calls_route ON frontend_calls (route_node_id);
     `,
   },
 ];

@@ -53,5 +53,7 @@ export function ignoredReason(filePath: string): string | null {
   const lower = filePath.toLowerCase();
   if (/\.d\.[mc]?ts$/.test(lower)) return 'type declarations';
   if (/\.min\.[mc]?js$/.test(lower)) return 'minified';
+  // Tooling, not app code: babel.config.js, metro.config.js, vite.config.ts, … (spec §4e step 1).
+  if (/(^|\/)[\w.-]+\.config\.[mc]?[jt]sx?$/.test(lower) || /(^|\/)\.[\w-]+rc\.[mc]?js$/.test(lower)) return 'config file';
   return null;
 }

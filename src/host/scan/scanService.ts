@@ -13,6 +13,7 @@ import type {
 } from '../../shared/protocol';
 import { PARSER_LANGUAGES } from '../../shared/languages';
 import { IndexCancelledError, indexWorkspace, type IndexResult } from '../indexer/fileIndexer';
+import { detectFrontendApps } from '../frontend/apps';
 import { detectFrameworks } from '../indexer/frameworks';
 import type { Parsers } from '../parser/treeSitter';
 import type { DefinitionLookup } from '../resolve/callResolver';
@@ -105,6 +106,8 @@ export class ScanService {
       if (signal.aborted) throw new IndexCancelledError();
 
       const frameworks = await detectFrameworks(project.rootPath, index.manifests);
+      const frontendApps = await detectFrontendApps(project.rootPath, index.manifests);
+      store.setFrontendApps(project.id, frontendApps);
       // Removed files are deleted after matching, so functions in moved files keep their IDs.
       const { removedIds } = store.syncFiles(project.id, index.files, { keepRemoved: true });
       const languages = [...new Set(index.files.filter((f) => f.status === 'pending').map((f) => f.language))].sort();
@@ -126,6 +129,7 @@ export class ScanService {
         cache: this.options.cache,
         parsers: await this.options.loadParsers(),
         frameworks: frameworks.supported,
+        frontendApps,
         definitionLookup: this.options.definitionLookup?.(),
         signal,
         onProgress: (s, done, total) => {
@@ -146,6 +150,7 @@ export class ScanService {
         flows: map.flows,
         parsedPaths: map.parsed.map((f) => f.path),
         parseErrors: map.parseErrors,
+        frontend: map.frontend.calls,
       });
       store.deleteFiles(removedIds);
       store.updateScan(scanId, {

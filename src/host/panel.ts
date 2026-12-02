@@ -6,6 +6,8 @@ import { broadcast, connectWebview, renderHtml, webviewOptions, type RequestHand
 export interface ShowOptions {
   scanId?: string;
   routeId?: string;
+  /** Open the map on one screen end to end (spec §4e step 11). */
+  screenId?: string;
 }
 
 export class FlowMapPanel {
@@ -22,6 +24,7 @@ export class FlowMapPanel {
       FlowMapPanel.current.panel.reveal(FlowMapPanel.current.panel.viewColumn ?? vscode.ViewColumn.One);
       broadcast('navigate', { screen, scanId: options.scanId });
       if (options.routeId) broadcast('map.focusRoute', { routeId: options.routeId });
+      if (options.screenId) broadcast('map.focusScreen', { screenId: options.screenId });
       return;
     }
     const panel = vscode.window.createWebviewPanel('flowmap', 'FlowMap', vscode.ViewColumn.One, {
@@ -43,7 +46,8 @@ export class FlowMapPanel {
       view: 'panel',
       screen,
       'scan-id': options.scanId,
-      'route-id': options.routeId,
+      // The map's starting view: a route's flow, or `screen:<id>` for one screen.
+      'route-id': options.screenId ? `screen:${options.screenId}` : options.routeId,
     });
     this.disposables.push(connectWebview(panel.webview, handle));
     panel.onDidDispose(() => this.dispose(), null, this.disposables);

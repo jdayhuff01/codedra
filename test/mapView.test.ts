@@ -7,7 +7,7 @@ import type { MapNode } from '../src/shared/protocol';
 import { readSnippet } from '../src/host/source';
 import { MapReader } from '../src/host/store/mapReader';
 import { Store } from '../src/host/store/store';
-import { connected, isLit, layout, partitions, visibleGraph } from '../webview/src/map/graph';
+import { connected, flowFrom, isLit, layout, partitions, visibleGraph } from '../webview/src/map/graph';
 import { FIXTURES, scanInto } from './helpers';
 
 const root = path.join(FIXTURES, 'express-app');
@@ -128,5 +128,23 @@ describe('map layout', () => {
     expect(litEdges).toContain('POST / handler -> OrderService.createOrder');
     expect(litEdges).toContain('PaymentService.charge -> stripe');
     expect(litEdges).not.toContain('POST /api/orders -> requireAuth');
+  });
+});
+
+describe('Groups view: one screen clicked', () => {
+  it('lights the groups the screen calls, then the groups those call, and nothing else', () => {
+    const flow = flowFrom('feed', {
+      screenLinks: [
+        { from: 'feed', to: 'reviews', calls: 4 },
+        { from: 'login', to: 'auth', calls: 3 },
+      ],
+      links: [
+        { from: 'reviews', to: 'shared', calls: 2 },
+        { from: 'shared', to: 'reviews', calls: 1 },
+        { from: 'auth', to: 'shared', calls: 1 },
+      ],
+    });
+    expect([...flow.nodes].sort()).toEqual(['feed', 'reviews', 'shared']);
+    expect([...flow.edges].sort()).toEqual(['feed>reviews', 'reviews>shared', 'shared>reviews']);
   });
 });

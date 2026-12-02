@@ -5,8 +5,11 @@
 
 export type Screen = 'welcome' | 'setup' | 'preflight' | 'progress' | 'map';
 
-export type NodeKind = 'route' | 'middleware' | 'dependency' | 'function' | 'method' | 'db' | 'external' | 'job';
-export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency';
+export type NodeKind =
+  | 'route' | 'middleware' | 'dependency' | 'function' | 'method' | 'db' | 'external' | 'job'
+  // Frontends (spec §4e). `missing` is the "No matching route" marker in the Screens view.
+  | 'screen' | 'component' | 'app' | 'ui_helper' | 'missing';
+export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency' | 'renders' | 'http' | 'navigates';
 export type DescriptionStatus = 'pending' | 'done' | 'stale' | 'failed';
 
 /** A box on the map. */
@@ -34,6 +37,18 @@ export interface MapNode {
   unresolvedCount: number;
   /** Feature group (§4d). Null for databases and services, and before grouping has run. */
   groupId: string | null;
+  /** Frontend boxes: the app folder. Null for backend code. */
+  frontendApp?: string | null;
+  /** Screens: the names or paths it's registered under. */
+  screenNames?: string[] | null;
+  /** Screens found by name rather than from navigation. */
+  suggested?: boolean;
+  /** Frontend boxes no screen reaches (unused code). */
+  unused?: boolean;
+  /** Components: how many screens show it, directly or inside other components. */
+  usedOnScreens?: number;
+  /** Routes, when the workspace has a frontend: no screen calls it. */
+  notCalledByApp?: boolean;
 }
 
 export interface FeatureGroup {
@@ -51,6 +66,10 @@ export interface GroupsOverview {
   groups: FeatureGroup[];
   /** Calls from one group into another, counted. */
   links: { from: string; to: string; calls: number }[];
+  /** The app's screens (and App-wide), shown on the left of the Groups view. Empty without a frontend. */
+  screens: { id: string; name: string; kind: 'screen' | 'app'; description: string | null; calls: number }[];
+  /** Backend calls from a screen (including its components) into a group's routes, counted. */
+  screenLinks: { from: string; to: string; calls: number }[];
 }
 
 /** An arrow on the map. */
@@ -65,6 +84,52 @@ export interface MapEdge {
   fireAndForget: boolean;
   isBackEdge: boolean;
   source: 'parser' | 'llm_inferred';
+  /** Frontend arrows: the action that triggers it ("Post comment"), or null for on-open calls. */
+  label?: string | null;
+  /** Frontend call arrows: how the call was linked to its route. */
+  match?: FrontendMatch;
+}
+
+export type FrontendMatch = 'exact' | 'inferred' | 'none' | 'unresolved' | 'external';
+
+/** A backend call a screen, component or App-wide can make (spec §4e step 7). */
+export interface FrontendCallView {
+  id: string;
+  fromId: string;
+  fromName: string;
+  /** Set when the call is made inside a component the screen shows ("via Review card"). */
+  componentName: string | null;
+  triggerKind: 'open' | 'action';
+  triggerKey: string;
+  /** The action's name ("Post comment"), or "On open". */
+  label: string;
+  method: string | null;
+  path: string | null;
+  routeId: string | null;
+  routeName: string | null;
+  externalName: string | null;
+  match: FrontendMatch;
+  /** Helpers it passes through, outermost first. */
+  via: { id: string; name: string }[];
+  evidenceFile: string | null;
+  evidenceLine: number | null;
+}
+
+/** A screen or component at the other end of a renders/navigates arrow. */
+export interface ScreenLink {
+  nodeId: string;
+  name: string;
+  kind: NodeKind;
+  /** For navigation: what opens it. */
+  label: string | null;
+}
+
+export interface FrontendDetail {
+  calls: FrontendCallView[];
+  shows: ScreenLink[];
+  shownBy: ScreenLink[];
+  opens: ScreenLink[];
+  openedBy: ScreenLink[];
 }
 
 export interface MapGraph {
@@ -74,6 +139,8 @@ export interface MapGraph {
   routeId: string | null;
   /** Set when the graph is one feature group. */
   groupId: string | null;
+  /** Set when the graph is the Screens view ('screens') or one screen end to end (the screen's ID). */
+  screenView?: string | null;
   /** In a group view: boxes from other groups that the group calls, shown faded. */
   contextNodeIds: string[];
   /** Every feature group, for colour tags. */
@@ -138,6 +205,10 @@ export interface NodeDetail {
   unresolved: { callLine: number; callText: string; reason: string }[];
   /** Other members of its cycle group. */
   cycleMembers: { id: string; name: string }[];
+  /** Screens, components and App-wide (spec §4e step 11). */
+  frontend: FrontendDetail | null;
+  /** Routes: the screens that call it. */
+  usedBy: FrontendCallView[];
 }
 
 export interface SourceSnippet {
@@ -163,6 +234,7 @@ export type ScanStage =
   | 'parsing'
   | 'resolving'
   | 'routes'
+  | 'frontend'
   | 'brief'
   | 'gap_fill'
   | 'validating'
@@ -279,6 +351,33 @@ export interface MapOverview {
     parseErrors: number;
   };
   routes: RouteSummary[];
+  /** Screens, for the routes list and the map (spec §4e). Empty without a frontend. */
+  screens: ScreenSummary[];
+  /** The three frontend findings (spec §4e step 10). Null without a frontend. */
+  findings: FrontendFindings | null;
+}
+
+export interface ScreenSummary {
+  id: string;
+  name: string;
+  filePath: string | null;
+  frontendApp: string | null;
+  suggested: boolean;
+  /** Its description is out of date. */
+  stale: boolean;
+  /** Backend calls it can make (its own and its components'). */
+  callCount: number;
+}
+
+export interface FrontendFindings {
+  /** Calls whose path matches no backend route. */
+  noMatchingRoute: number;
+  /** Routes no screen calls. */
+  notCalledByApp: number;
+  /** Components and helpers no screen reaches. */
+  unusedBoxes: number;
+  /** Frontend files with nothing a screen reaches. */
+  unusedFiles: string[];
 }
 
 export interface ScanStartPayload {
@@ -297,7 +396,11 @@ export interface RequestMap {
   'scan.cancel': { payload: { scanId: string }; result: void };
   'scan.get': { payload: { scanId: string }; result: ScanInfo | null };
   'map.getOverview': { payload: void; result: MapOverview };
-  'map.getGraph': { payload: { routeId?: string | null; groupId?: string | null }; result: MapGraph };
+  /** Everything (backend only), one route's flow, one feature group, the Screens view, or one screen end to end. */
+  'map.getGraph': {
+    payload: { routeId?: string | null; groupId?: string | null; view?: 'screens' | null; screenId?: string | null };
+    result: MapGraph;
+  };
   'map.getGroups': { payload: void; result: GroupsOverview };
   /** Opens .flowmap/app-brief.md in the editor. */
   'brief.open': { payload: void; result: void };
@@ -325,6 +428,8 @@ export interface RequestMap {
   'scan.rescan': { payload: void; result: { scanId: string } };
   /** Shows a route's flow on the map. */
   'map.showRoute': { payload: { routeId: string }; result: void };
+  /** Opens the map on one screen end to end (used by the Inspector and the routes list). */
+  'map.showScreen': { payload: { screenId: string }; result: void };
   /** Opens the map, centred on the current selection. */
   'map.showMap': { payload: void; result: void };
 }
@@ -354,6 +459,8 @@ export interface EventMap {
   'selection.changed': { nodeId: string | null };
   /** Show this route's flow on the map (e.g. clicked in the routes list). */
   'map.focusRoute': { routeId: string };
+  /** Show one screen end to end (e.g. clicked in the routes list). */
+  'map.focusScreen': { screenId: string };
   /** The Update button's state: how many boxes are out of date, and whether an update is running. */
   'descriptions.state': DescriptionsState;
 }

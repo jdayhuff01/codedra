@@ -8,6 +8,7 @@ import {
   type ClassInfo,
   type Expr,
   type FunctionInfo,
+  type JsxProp,
   type LocalBinding,
   type ParamInfo,
   type ParsedFile,
@@ -33,6 +34,15 @@ const SKIPPED_DECLARATIONS = new Set([
 const WRAPPERS = new Set([
   'parenthesized_expression', 'as_expression', 'satisfies_expression', 'non_null_expression', 'type_assertion',
 ]);
+/**
+ * `const x = useCallback(fn)` / `const X = memo(fn)`: the function is named after the variable, so a
+ * component's handlers and memoised components keep their names (spec §4e step 2).
+ */
+const FUNCTION_WRAPPING_CALLS = new Set([
+  'useCallback', 'React.useCallback', 'memo', 'React.memo', 'forwardRef', 'React.forwardRef', 'observer',
+]);
+/** Props that name the element's visible text. */
+const LABEL_PROPS = ['title', 'accessibilityLabel', 'label', 'aria-label'];
 
 interface Ctx {
   /** Function that calls are attributed to. */
@@ -55,7 +65,11 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
     exportStar: [],
     bindings: dict(),
     calls: [],
+    jsx: [],
   };
+  const jsx = file.jsx!;
+  /** Indexes of the JSX elements (and route objects) being visited, innermost last. */
+  const jsxStack: number[] = [];
   const usedKeys = new Map<string, number>();
   /** tree-sitter node id â†’ function key, for inline functions that became nodes. */
   const fnKeys = new Map<number, string>();
@@ -100,13 +114,18 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
       case 'string':
         return { k: 'str', value: stringValue(node) };
       case 'template_string':
-        return templateExpr(node);
+        return templateExpr(node, toExpr);
+      case 'binary_expression':
+        return concatExpr(node, toExpr) ?? { k: 'other', text: collapse(node.text, 80) };
       case 'await_expression':
         return toExpr(node.namedChildren[0] ?? null);
       case 'object':
-        return { k: 'obj', members: objectKeys(node) };
+        return objectExpr(node);
       case 'array':
         return { k: 'list', items: node.namedChildren.map(toExpr) };
+      case 'jsx_element':
+      case 'jsx_self_closing_element':
+        return { k: 'jsx', name: jsxName(node) ?? '' };
       default:
         if (WRAPPERS.has(node.type)) return toExpr(node.namedChildren[0] ?? null);
         if (FUNCTION_NODES.has(node.type)) {
@@ -115,6 +134,19 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
         }
         return { k: 'other', text: collapse(node.text, 80) };
     }
+  };
+
+  const objectExpr = (node: Node): Expr => {
+    const props = dict<Expr>();
+    const spreads: Expr[] = [];
+    for (const m of node.namedChildren) {
+      if (m.type === 'pair') {
+        const key = propertyKey(m.childForFieldName('key'));
+        if (key) props[key] = toExpr(m.childForFieldName('value'));
+      } else if (m.type === 'shorthand_property_identifier') props[m.text] = { k: 'id', name: m.text };
+      else if (m.type === 'spread_element') spreads.push(toExpr(m.namedChildren[0] ?? null));
+    }
+    return { k: 'obj', members: objectKeys(node), props, spreads };
   };
 
   // ---- functions ----
@@ -249,6 +281,13 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
       case 'new_expression':
         handleCall(node, ctx);
         return;
+      case 'jsx_element':
+      case 'jsx_self_closing_element':
+        handleJsx(node, ctx);
+        return;
+      case 'object':
+        if (handleRouteObject(node, ctx)) return;
+        break;
       case 'throw_statement': {
         const thrown = node.namedChildren[0];
         const name = thrown ? thrownName(thrown) : null;
@@ -404,6 +443,26 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
       }
       return;
     }
+    if (nameNode.type === 'object_pattern' && value) {
+      // `const { login } = useAuth()`: each name is that member of the value (spec §4e step 5.7).
+      const init = toExpr(value);
+      for (const prop of nameNode.namedChildren) {
+        let key: string | null = null;
+        let local: string | null = null;
+        if (prop.type === 'shorthand_property_identifier_pattern') key = local = prop.text;
+        else if (prop.type === 'pair_pattern') {
+          key = propertyKey(prop.childForFieldName('key'));
+          const v = prop.childForFieldName('value');
+          local = v?.type === 'identifier' ? v.text : null;
+        }
+        if (!key || !local) continue;
+        const binding: LocalBinding = { init: { k: 'mem', obj: init, prop: key }, type: null, line };
+        if (ctx.fn && !ctx.topLevel) ctx.fn.locals[local] ??= binding;
+        else file.bindings[local] ??= binding;
+      }
+      visit(value, ctx);
+      return;
+    }
     if (nameNode.type !== 'identifier') {
       if (value) visit(value, ctx);
       return;
@@ -415,6 +474,13 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
     }
     if (value && FUNCTION_NODES.has(value.type)) {
       makeFunction(value, uniqueKey(join(ctx.scope, name)), join(ctx.scope, name), ctx, { nameNode });
+      return;
+    }
+    const wrapped = value ? wrappedFunction(value) : null;
+    if (wrapped) {
+      const key = uniqueKey(join(ctx.scope, name));
+      fnKeys.set(wrapped.id, key);
+      makeFunction(wrapped, key, join(ctx.scope, name), ctx, { nameNode });
       return;
     }
     if (value && (value.type === 'class')) {
@@ -533,6 +599,10 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
     const fnNode = node.childForFieldName(isNew ? 'constructor' : 'function');
     const argsNode = node.childForFieldName('arguments');
     if (!isNew && fnNode && (fnNode.text === 'require' || fnNode.type === 'import')) return;
+    if (!isNew && ctx.fn && (fnNode?.text === 'useContext' || fnNode?.text === 'React.useContext')) {
+      const arg = argsNode?.namedChildren[0];
+      if (arg?.type === 'identifier') ctx.fn.contextOf = arg.text;
+    }
 
     // Inline functions passed as arguments: decide node or inline first, so toExpr can refer to them.
     const args = argsNode?.namedChildren.filter((a) => a.type !== 'comment') ?? [];
@@ -581,6 +651,84 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
         if (body) visit(body, ctx);
       } else visit(arg, ctx);
     }
+  };
+
+  // ---- JSX (spec §4e step 2) ----
+
+  const handleJsx = (node: Node, ctx: Ctx) => {
+    if (ctx.fn) ctx.fn.returnsJsx = true;
+    const open = node.type === 'jsx_element' ? node.childForFieldName('open_tag') : node;
+    const name = jsxName(node);
+    const children = node.type === 'jsx_element'
+      ? node.namedChildren.filter((c) => c.type !== 'jsx_opening_element' && c.type !== 'jsx_closing_element')
+      : [];
+    if (!open || !name) {
+      // A fragment: <>…</>
+      for (const child of children) visit(child, ctx);
+      return;
+    }
+    const props: JsxProp[] = [];
+    const later: Node[] = [];
+    for (const attr of open.namedChildren) {
+      if (attr.type !== 'jsx_attribute') {
+        if (attr.type === 'jsx_expression') later.push(attr); // {...spread}
+        continue;
+      }
+      const propName = attr.namedChildren[0]?.text ?? '';
+      let valueNode: Node | null = attr.namedChildren[1] ?? null;
+      if (valueNode?.type === 'jsx_expression') valueNode = valueNode.namedChildren[0] ?? null;
+      while (valueNode && WRAPPERS.has(valueNode.type)) valueNode = valueNode.namedChildren[0] ?? null;
+      if (valueNode && FUNCTION_NODES.has(valueNode.type)) {
+        // An inline handler or render prop: its own (folded) node, so triggers can be told apart.
+        const scope = ctx.owner === MODULE_KEY ? '' : `${ctx.owner}/`;
+        const key = uniqueKey(`${scope}${name}.${propName}`);
+        fnKeys.set(valueNode.id, key);
+        makeFunction(valueNode, key, key, ctx, { anonymous: 'callback', pruneIfIsolated: true });
+      } else if (valueNode) later.push(valueNode);
+      props.push({ name: propName, value: valueNode ? toExpr(valueNode) : { k: 'str', value: 'true' }, line: attr.startPosition.row + 1 });
+    }
+    const index = jsx.length;
+    jsx.push({
+      owner: ctx.owner,
+      name,
+      line: node.startPosition.row + 1,
+      offset: node.startIndex,
+      props,
+      label: elementLabel(node, props),
+      parent: jsxStack.length ? jsxStack[jsxStack.length - 1] : null,
+    });
+    jsxStack.push(index);
+    for (const n of later) visit(n, ctx);
+    for (const child of children) visit(child, ctx);
+    jsxStack.pop();
+  };
+
+  /** `{ path: '/x', element: <X /> }` in a React Router config: recorded as a `Route` element. */
+  const handleRouteObject = (node: Node, ctx: Ctx): boolean => {
+    const keys = objectKeys(node);
+    // A route with a page, or a parent route whose children's paths build on its own.
+    if (!keys.includes('path') || !keys.some((k) => k === 'element' || k === 'Component' || k === 'component' || k === 'children')) return false;
+    const expr = objectExpr(node);
+    const props: JsxProp[] = [];
+    for (const [name, value] of Object.entries(expr.k === 'obj' ? expr.props ?? {} : {})) {
+      if (name === 'path' || name === 'element' || name === 'Component' || name === 'component' || name === 'index') {
+        props.push({ name: name === 'Component' ? 'component' : name, value, line: node.startPosition.row + 1 });
+      }
+    }
+    const index = jsx.length;
+    jsx.push({
+      owner: ctx.owner,
+      name: 'Route',
+      line: node.startPosition.row + 1,
+      offset: node.startIndex,
+      props,
+      label: null,
+      parent: jsxStack.length ? jsxStack[jsxStack.length - 1] : null,
+    });
+    jsxStack.push(index);
+    for (const child of node.namedChildren) visit(child, ctx);
+    jsxStack.pop();
+    return true;
   };
 
   // ---- run ----
@@ -694,14 +842,97 @@ export function stringValue(node: Node | null): string {
   return parts.length > 0 ? parts.map((c) => c.text).join('') : node.text.slice(1, -1);
 }
 
-function templateExpr(node: Node): Expr {
+function templateExpr(node: Node, toExpr: (n: Node | null) => Expr): Expr {
   const parts: (string | null)[] = [];
+  const subs: Expr[] = [];
   for (const child of node.namedChildren) {
-    if (child.type === 'template_substitution') parts.push(null);
-    else parts.push(child.text);
+    if (child.type === 'template_substitution') {
+      parts.push(null);
+      subs.push(toExpr(child.namedChildren[0] ?? null));
+    } else parts.push(child.text);
   }
   if (!parts.includes(null)) return { k: 'str', value: parts.join('') };
-  return { k: 'tpl', text: node.text, parts };
+  return { k: 'tpl', text: node.text, parts, subs };
+}
+
+/** `'/albums/' + id`: a string concatenation, as a template. Null if no side is a string. */
+function concatExpr(node: Node, toExpr: (n: Node | null) => Expr): Expr | null {
+  if (node.childForFieldName('operator')?.text !== '+') return null;
+  const operands: Node[] = [];
+  const flatten = (n: Node) => {
+    if (n.type === 'binary_expression' && n.childForFieldName('operator')?.text === '+') {
+      const l = n.childForFieldName('left');
+      const r = n.childForFieldName('right');
+      if (l) flatten(l);
+      if (r) flatten(r);
+    } else operands.push(n);
+  };
+  flatten(node);
+  if (!operands.some((o) => o.type === 'string' || o.type === 'template_string')) return null;
+  const parts: (string | null)[] = [];
+  const subs: Expr[] = [];
+  for (const o of operands) {
+    const e = toExpr(o);
+    if (e.k === 'str') parts.push(e.value);
+    else if (e.k === 'tpl') {
+      parts.push(...e.parts);
+      subs.push(...(e.subs ?? []));
+    } else {
+      parts.push(null);
+      subs.push(e);
+    }
+  }
+  if (!parts.includes(null)) return { k: 'str', value: parts.join('') };
+  return { k: 'tpl', text: collapse(node.text, 200), parts, subs };
+}
+
+/** The name of a JSX element (`AlbumCard`, `Stack.Screen`), or null for a fragment. */
+function jsxName(node: Node): string | null {
+  const open = node.type === 'jsx_element' ? node.childForFieldName('open_tag') : node;
+  const name = open?.childForFieldName('name');
+  return name ? name.text.replace(/\s+/g, '') : null;
+}
+
+/** A label prop, or the first visible text inside the element (not inside its props). */
+function elementLabel(node: Node, props: readonly JsxProp[]): string | null {
+  for (const name of LABEL_PROPS) {
+    const p = props.find((x) => x.name === name);
+    if (p?.value.k === 'str' && p.value.value.trim()) return collapse(p.value.value, 40);
+  }
+  if (node.type !== 'jsx_element') return null;
+  for (const t of node.descendantsOfType(['jsx_text', 'string_fragment'])) {
+    if (!t) continue;
+    let inAttribute = false;
+    for (let p = t.parent; p && p.id !== node.id; p = p.parent) {
+      // Not a prop's text, a function's argument or one side of a comparison (`mode === 'login'`).
+      if (p.type === 'jsx_attribute' || p.type === 'call_expression' || p.type === 'binary_expression') {
+        inAttribute = true;
+        break;
+      }
+    }
+    const text = t.text.replace(/\s+/g, ' ').trim();
+    if (!inAttribute && /[A-Za-z]/.test(text)) return collapse(text, 40);
+  }
+  return null;
+}
+
+/** The function inside `useCallback(fn)` / `memo(fn)` / `forwardRef(fn)`, if that's what the node is. */
+function wrappedFunction(node: Node): Node | null {
+  if (node.type !== 'call_expression') return null;
+  const fn = node.childForFieldName('function');
+  if (!fn || !FUNCTION_WRAPPING_CALLS.has(fn.text.replace(/\s+/g, ''))) return null;
+  let first = node.childForFieldName('arguments')?.namedChildren.find((a) => a.type !== 'comment') ?? null;
+  while (first && WRAPPERS.has(first.type)) first = first.namedChildren[0] ?? null;
+  if (first && FUNCTION_NODES.has(first.type)) return first;
+  // memo(forwardRef(fn))
+  return first ? wrappedFunction(first) : null;
+}
+
+function propertyKey(node: Node | null): string | null {
+  if (!node) return null;
+  if (node.type === 'string') return stringValue(node);
+  if (node.type === 'property_identifier' || node.type === 'identifier' || node.type === 'number') return node.text;
+  return null;
 }
 
 function objectKeys(node: Node): string[] {

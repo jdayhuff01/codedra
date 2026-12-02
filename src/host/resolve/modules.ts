@@ -7,15 +7,23 @@ export interface TsPathConfig {
   /** Relative to the workspace root, with forward slashes ('' for the root). */
   baseUrl: string;
   paths: Record<string, string[]>;
+  /** Folder whose files this config applies to ('' or absent: every file). A frontend app's own tsconfig. */
+  scope?: string;
 }
 
 const JS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
 
 export class ModuleResolver {
+  private readonly tsPaths: TsPathConfig[];
+
   constructor(
     private readonly files: ReadonlySet<string>,
-    private readonly tsPaths: TsPathConfig | null = null,
-  ) {}
+    tsPaths: TsPathConfig | readonly TsPathConfig[] | null = null,
+  ) {
+    const list = tsPaths ? (Array.isArray(tsPaths) ? [...tsPaths] : [tsPaths as TsPathConfig]) : [];
+    // Deepest scope first, so an app's own config wins over the root's.
+    this.tsPaths = list.sort((a, b) => (b.scope ?? '').length - (a.scope ?? '').length);
+  }
 
   resolveJs(fromFile: string, specifier: string): ModuleTarget {
     if (specifier.startsWith('.') || specifier.startsWith('/')) {
@@ -23,8 +31,9 @@ export class ModuleResolver {
       const found = this.findJsFile(base);
       return found ? { k: 'file', path: found } : { k: 'missing' };
     }
-    if (this.tsPaths) {
-      for (const candidate of this.aliasCandidates(specifier)) {
+    for (const config of this.tsPaths) {
+      if (config.scope && !fromFile.startsWith(`${config.scope}/`)) continue;
+      for (const candidate of this.aliasCandidates(config, specifier)) {
         const found = this.findJsFile(candidate);
         if (found) return { k: 'file', path: found };
       }
@@ -95,8 +104,8 @@ export class ModuleResolver {
     return null;
   }
 
-  private aliasCandidates(specifier: string): string[] {
-    const { baseUrl, paths } = this.tsPaths!;
+  private aliasCandidates(config: TsPathConfig, specifier: string): string[] {
+    const { baseUrl, paths } = config;
     const prefix = (p: string) => path.posix.normalize(baseUrl ? `${baseUrl}/${p}` : p);
     const out: string[] = [];
     for (const [pattern, targets] of Object.entries(paths)) {
@@ -132,7 +141,7 @@ export function parseTsPaths(text: string, configDir: string): TsPathConfig | nu
     const options = json.compilerOptions;
     if (!options?.paths && !options?.baseUrl) return null;
     const baseUrl = path.posix.normalize(path.posix.join(configDir || '.', options.baseUrl ?? '.'));
-    return { baseUrl: baseUrl === '.' ? '' : baseUrl, paths: options.paths ?? {} };
+    return { baseUrl: baseUrl === '.' ? '' : baseUrl, paths: options.paths ?? {}, scope: configDir || '' };
   } catch {
     return null;
   }

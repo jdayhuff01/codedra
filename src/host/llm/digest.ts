@@ -63,7 +63,16 @@ export async function buildDigest(store: Store, llmStore: LlmStore, reader: MapR
       .map((e) => `${e.kind === 'handler' ? '' : `${e.kind}:`}${byId.get(e.to)?.name ?? '?'}`);
     routeLines.push(`${r.method} ${r.path}${r.resolved ? '' : ' (part of the path unknown)'}  [${r.filePath ?? '?'}]  ${chain.join(' → ')}`);
   }
-  const routeTable = routeLines.length ? routeLines.join('\n') : 'No routes were found (the framework may not be supported yet).';
+  let routeTable = routeLines.length ? routeLines.join('\n') : 'No routes were found (the framework may not be supported yet).';
+  // Frontend screens (spec §4e step 9): what the user can open, and what each asks the backend for.
+  if (overview.screens.length) {
+    const screenLines = overview.screens.map((s) => {
+      const calls = reader.node(s.id)?.frontend?.calls ?? [];
+      const targets = [...new Set(calls.map((c) => c.routeName ?? c.externalName ?? `${c.method ?? ''} ${c.path ?? '?'} (no route)`))];
+      return `${s.name}  [${s.filePath ?? '?'}]  calls: ${targets.join(', ') || 'nothing'}`;
+    });
+    routeTable += `\n\nFrontend screens:\n${screenLines.join('\n')}`;
+  }
   return { summary, routeTable };
 }
 

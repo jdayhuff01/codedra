@@ -1,10 +1,13 @@
 // The parser map before it gets database IDs: nodes keyed by symbol_key, edges between keys.
 // NodeMatcher (spec §1a) maps these onto stable UUIDs when they are written to the store.
 
-export type NodeKind = 'route' | 'middleware' | 'dependency' | 'function' | 'method' | 'db' | 'external' | 'job';
-export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency';
+export type NodeKind =
+  | 'route' | 'middleware' | 'dependency' | 'function' | 'method' | 'db' | 'external' | 'job'
+  // Frontends (spec §4e)
+  | 'screen' | 'component' | 'app' | 'ui_helper';
+export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency' | 'renders' | 'http' | 'navigates';
 export type ResolvedBy = 'parser' | 'imports' | 'definition_provider' | 'llm';
-export type UnresolvedReason = 'dynamic_target' | 'unknown_import' | 'unknown_receiver_type' | 'dynamic_route_prefix';
+export type UnresolvedReason = 'dynamic_target' | 'unknown_import' | 'unknown_receiver_type' | 'dynamic_route_prefix' | 'dynamic_url';
 
 /** Layout columns (spec §1 nodes.layer). */
 export const LAYER: Record<NodeKind, number> = {
@@ -16,7 +19,22 @@ export const LAYER: Record<NodeKind, number> = {
   job: 2,
   db: 3,
   external: 3,
+  app: 0,
+  screen: 0,
+  component: 1,
+  ui_helper: 2,
 };
+
+export const FRONTEND_KINDS: ReadonlySet<NodeKind> = new Set(['screen', 'component', 'app', 'ui_helper']);
+
+/** What starts a frontend call or navigation (spec §4e step 6). */
+export interface Trigger {
+  kind: 'open' | 'action';
+  /** Stable within its box: the handler's name, or element and prop. `open` for on-open calls. */
+  key: string;
+  /** Default label, made without an LLM. */
+  label: string;
+}
 
 export interface GraphNode {
   /** `path#key`, `route:METHOD /path`, `db:...` or `ext:...` */
@@ -37,6 +55,13 @@ export interface GraphNode {
   isExported: boolean;
   bodyHash: string | null;
   bodySig: string | null;
+  /** Frontend nodes: the app folder ('' for the root). */
+  frontendApp?: string | null;
+  /** Screens: names or paths it's registered under. */
+  screenNames?: string[] | null;
+  screenSource?: 'navigation' | 'suggested' | null;
+  /** Frontend nodes: reached from a screen or App-wide. */
+  frontendReachable?: boolean | null;
 }
 
 export interface GraphEdge {
@@ -54,6 +79,8 @@ export interface GraphEdge {
   resolvedBy: ResolvedBy;
   /** Set by GraphAnalyzer. */
   isBackEdge?: boolean;
+  /** `navigates` edges: what starts the navigation. */
+  trigger?: Trigger | null;
 }
 
 export interface GraphUnresolved {

@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { EventMap, EventType, ScanStage } from '../../shared/protocol';
 import { indexWorkspace } from '../indexer/fileIndexer';
+import { detectFrontendApps } from '../frontend/apps';
 import { detectFrameworks } from '../indexer/frameworks';
 import { BRIEF_PATH } from '../llm/briefAgent';
 import { LlmCancelledError } from '../llm/client';
@@ -166,6 +167,8 @@ export class IncrementalUpdater {
       if (changedFiles > 0) {
         const { removedIds } = store.syncFiles(project.id, index.files, { keepRemoved: true });
         const frameworks = await detectFrameworks(project.rootPath, index.manifests);
+        const frontendApps = await detectFrontendApps(project.rootPath, index.manifests);
+        store.setFrontendApps(project.id, frontendApps);
         const pending = index.files.filter((f) => f.status === 'pending');
         const map = await buildParserMap({
           root: project.rootPath,
@@ -174,6 +177,7 @@ export class IncrementalUpdater {
           cache: this.o.cache,
           parsers: await this.o.loadParsers(),
           frameworks: frameworks.supported,
+          frontendApps,
           definitionLookup: this.o.definitionLookup?.(),
           signal: controller.signal,
         });
@@ -183,6 +187,7 @@ export class IncrementalUpdater {
           flows: map.flows,
           parsedPaths: map.parsed.map((f) => f.path),
           parseErrors: map.parseErrors,
+          frontend: map.frontend.calls,
         });
         store.deleteFiles(removedIds);
         result.nodesAdded = applied.nodesAdded;

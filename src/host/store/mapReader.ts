@@ -5,6 +5,8 @@ import type {
   EdgeKind,
   FeatureGroup,
   FlowInfo,
+  FrontendCallView,
+  FrontendDetail,
   GroupsOverview,
   MapEdge,
   MapGraph,
@@ -12,6 +14,7 @@ import type {
   NodeDetail,
   NodeKind,
   NodeLink,
+  ScreenLink,
   SearchHit,
 } from '../../shared/protocol';
 
@@ -20,10 +23,22 @@ type Row = Record<string, string | number | bigint | Uint8Array | null>;
 const NODE_COLUMNS = `n.id, n.project_id, n.kind, n.layer, n.name, n.http_method, n.route_path, n.route_path_resolved, n.start_line,
   n.end_line, n.signature, n.params_json, n.returns_type, n.throws_json, n.is_async, n.is_exported, n.scc_id,
   n.description, n.description_status, n.source, n.feature_group_id, n.inputs_desc_json, n.outputs_desc_json, f.path AS file_path,
+  n.frontend_app, n.screen_names_json, n.screen_source, n.frontend_reachable,
   (SELECT COUNT(*) FROM unresolved_calls u WHERE u.from_node_id = n.id AND u.status = 'open') AS unresolved_count`;
 
 const EDGE_COLUMNS = `e.id, e.from_node_id, e.to_node_id, e.kind, e.seq, e.call_line, e.call_text,
-  e.is_async_fire_and_forget, e.is_back_edge, e.source`;
+  e.is_async_fire_and_forget, e.is_back_edge, e.source, e.trigger_json`;
+
+/** Frontend boxes and arrows: the Screens view's, kept out of the backend views (spec §4e step 11). */
+const FRONTEND_KINDS = new Set<NodeKind>(['screen', 'component', 'app', 'ui_helper']);
+const FRONTEND_EDGES = new Set<EdgeKind>(['renders', 'navigates', 'http']);
+const MISSING_ID = 'missing-route';
+
+const CALL_COLUMNS = `c.id, c.from_node_id, c.route_node_id, c.external_node_id, c.trigger_kind, c.trigger_key, c.action_label,
+  c.action_label_llm, c.method, c.path_pattern, c.path_as_written, c.match, c.via_json, c.evidence_file, c.evidence_line,
+  fr.name AS from_name, fr.kind AS from_kind, rt.name AS route_name, ex.name AS external_name`;
+const CALL_JOINS = `FROM frontend_calls c JOIN nodes fr ON fr.id = c.from_node_id
+  LEFT JOIN nodes rt ON rt.id = c.route_node_id LEFT JOIN nodes ex ON ex.id = c.external_node_id`;
 
 export interface FileLocation {
   filePath: string;
@@ -35,10 +50,20 @@ export interface FileLocation {
 export class MapReader {
   constructor(private readonly db: Database) {}
 
-  /** Every node and edge, one route's flow, or one feature group (plus the boxes it calls elsewhere). */
-  graph(projectId: string, routeId: string | null, groupId: string | null = null): MapGraph {
+  /**
+   * Every backend node and edge, one route's flow, one feature group (plus the boxes it calls elsewhere),
+   * the Screens view, or one screen end to end.
+   */
+  graph(
+    projectId: string,
+    routeId: string | null,
+    groupId: string | null = null,
+    frontend: { view?: 'screens' | null; screenId?: string | null } = {},
+  ): MapGraph {
     const groups = this.groups(projectId).groups;
     const base = { routeId: null, groupId: null, contextNodeIds: [] as string[], groups };
+    if (frontend.screenId) return { ...base, ...this.screenGraph(projectId, frontend.screenId), screenView: frontend.screenId };
+    if (frontend.view === 'screens') return { ...base, ...this.screensGraph(projectId), screenView: 'screens' };
     if (routeId) {
       const edges = (this.db.all(
         `SELECT DISTINCT ${EDGE_COLUMNS} FROM flow_steps fs JOIN edges e ON e.id = fs.edge_id WHERE fs.flow_id = ?`,
@@ -49,10 +74,18 @@ export class MapReader {
         ids.add(e.from);
         ids.add(e.to);
       }
-      return { ...base, nodes: this.nodesById([...ids]), edges, routeId };
+      return { ...base, nodes: this.decorate(projectId, this.nodesById([...ids])), edges, routeId };
     }
-    const nodes = (this.db.all(`SELECT ${NODE_COLUMNS} FROM nodes n LEFT JOIN files f ON f.id = n.file_id WHERE n.project_id = ?`, [projectId]) as Row[]).map(toNode);
-    const edges = (this.db.all(`SELECT ${EDGE_COLUMNS} FROM edges e WHERE e.project_id = ?`, [projectId]) as Row[]).map(toEdge);
+    const nodes = this.decorate(
+      projectId,
+      (this.db.all(`SELECT ${NODE_COLUMNS} FROM nodes n LEFT JOIN files f ON f.id = n.file_id WHERE n.project_id = ?`, [projectId]) as Row[])
+        .map(toNode)
+        .filter((n) => !FRONTEND_KINDS.has(n.kind)),
+    );
+    const backend = new Set(nodes.map((n) => n.id));
+    const edges = (this.db.all(`SELECT ${EDGE_COLUMNS} FROM edges e WHERE e.project_id = ?`, [projectId]) as Row[])
+      .map(toEdge)
+      .filter((e) => !FRONTEND_EDGES.has(e.kind) && backend.has(e.from) && backend.has(e.to));
     if (!groupId) return { ...base, nodes, edges };
     // A group: its members, plus what they call outside it (other groups, databases, services).
     const members = new Set(nodes.filter((n) => n.groupId === groupId).map((n) => n.id));
@@ -66,6 +99,241 @@ export class MapReader {
       edges: edges.filter((e) => members.has(e.from) && keep.has(e.to)),
       contextNodeIds: [...context],
     };
+  }
+
+  // ---- frontend (spec §4e step 11) ----
+
+  /** Screens, their components, and one arrow per backend call to the route that answers it. */
+  private screensGraph(projectId: string): Pick<MapGraph, 'nodes' | 'edges'> {
+    const boxes = (this.db.all(
+      `SELECT ${NODE_COLUMNS} FROM nodes n LEFT JOIN files f ON f.id = n.file_id
+       WHERE n.project_id = ? AND n.kind IN ('screen', 'component', 'app')`,
+      [projectId],
+    ) as Row[]).map(toNode);
+    const ids = new Set(boxes.map((b) => b.id));
+    const edges = (this.db.all(
+      `SELECT ${EDGE_COLUMNS} FROM edges e WHERE e.project_id = ? AND e.kind IN ('renders', 'navigates')`,
+      [projectId],
+    ) as Row[]).map(toEdge).filter((e) => ids.has(e.from) && ids.has(e.to));
+    const calls = this.callRows(`WHERE c.project_id = ?`, [projectId]);
+    return this.withCallArrows(projectId, boxes, edges, calls);
+  }
+
+  /** One screen end to end: it, the components it shows, the routes they call, and each route's flow. */
+  private screenGraph(projectId: string, screenId: string): Pick<MapGraph, 'nodes' | 'edges'> {
+    const tree = this.componentTree(projectId, screenId);
+    const boxes = this.nodesById([...tree]);
+    const renders = (this.db.all(
+      `SELECT ${EDGE_COLUMNS} FROM edges e WHERE e.project_id = ? AND e.kind = 'renders'`,
+      [projectId],
+    ) as Row[]).map(toEdge).filter((e) => tree.has(e.from) && tree.has(e.to));
+    const calls = this.callRows(`WHERE c.project_id = ?`, [projectId]).filter((c) => tree.has(String(c.from_node_id)));
+    const graph = this.withCallArrows(projectId, boxes, renders, calls);
+    // The backend behind each route it calls.
+    const routeIds = [...new Set(calls.map((c) => str(c.route_node_id)).filter((x): x is string => Boolean(x)))];
+    const have = new Set(graph.nodes.map((n) => n.id));
+    const more = new Set<string>();
+    for (const routeId of routeIds) {
+      const flowEdges = (this.db.all(
+        `SELECT DISTINCT ${EDGE_COLUMNS} FROM flow_steps fs JOIN edges e ON e.id = fs.edge_id WHERE fs.flow_id = ?`,
+        [routeId],
+      ) as Row[]).map(toEdge);
+      for (const e of flowEdges) {
+        if (graph.edges.some((x) => x.id === e.id)) continue;
+        graph.edges.push(e);
+        for (const id of [e.from, e.to]) if (!have.has(id)) more.add(id);
+      }
+    }
+    if (more.size) graph.nodes.push(...this.decorate(projectId, this.nodesById([...more])));
+    return graph;
+  }
+
+  /** Adds the route, service and "No matching route" boxes, and one arrow per call. */
+  private withCallArrows(projectId: string, boxes: MapNode[], edges: MapEdge[], calls: Row[]): Pick<MapGraph, 'nodes' | 'edges'> {
+    const targetIds = new Set<string>();
+    let missing = false;
+    const arrows: MapEdge[] = calls.map((c, i) => {
+      const to = str(c.route_node_id) ?? str(c.external_node_id) ?? MISSING_ID;
+      if (to === MISSING_ID) missing = true;
+      else targetIds.add(to);
+      const match = String(c.match) as MapEdge['match'];
+      return {
+        id: String(c.id),
+        from: String(c.from_node_id),
+        to,
+        kind: 'http',
+        seq: i + 1,
+        callLine: num(c.evidence_line),
+        callText: [str(c.method), str(c.path_pattern) ?? str(c.path_as_written)].filter(Boolean).join(' ') || null,
+        fireAndForget: false,
+        isBackEdge: false,
+        source: match === 'inferred' ? 'llm_inferred' : 'parser',
+        label: String(c.trigger_kind) === 'open' ? null : str(c.action_label_llm) ?? String(c.action_label),
+        match,
+      };
+    });
+    const have = new Set(boxes.map((b) => b.id));
+    const targets = this.decorate(projectId, this.nodesById([...targetIds].filter((id) => !have.has(id))));
+    const nodes = [...this.decorate(projectId, boxes), ...targets];
+    if (missing) nodes.push(missingNode());
+    // Several calls between the same two boxes for the same action would draw as one thick bundle: keep one each.
+    const seen = new Set<string>();
+    const unique = arrows.filter((a) => {
+      const k = `${a.from}|${a.to}|${a.label ?? ''}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    return { nodes, edges: [...edges, ...unique] };
+  }
+
+  /** A screen (or component) and every component under it. */
+  private componentTree(projectId: string, rootId: string): Set<string> {
+    const renders = this.rendersMap(projectId);
+    const tree = new Set<string>([rootId]);
+    const stack = [rootId];
+    while (stack.length) {
+      for (const c of renders.get(stack.pop()!) ?? []) {
+        if (tree.has(c)) continue;
+        tree.add(c);
+        stack.push(c);
+      }
+    }
+    return tree;
+  }
+
+  private rendersMap(projectId: string): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    for (const r of this.db.all("SELECT from_node_id, to_node_id FROM edges WHERE project_id = ? AND kind = 'renders'", [projectId]) as Row[]) {
+      const from = String(r.from_node_id);
+      out.set(from, [...(out.get(from) ?? []), String(r.to_node_id)]);
+    }
+    return out;
+  }
+
+  /** For each component, the screens that show it, directly or inside other components. */
+  private screensShowing(projectId: string): Map<string, { id: string; name: string }[]> {
+    const renders = this.rendersMap(projectId);
+    const screens = this.db.all("SELECT id, name FROM nodes WHERE project_id = ? AND kind = 'screen' ORDER BY name", [projectId]) as Row[];
+    const out = new Map<string, { id: string; name: string }[]>();
+    for (const s of screens) {
+      const id = String(s.id);
+      const seen = new Set<string>([id]);
+      const stack = [id];
+      while (stack.length) {
+        for (const c of renders.get(stack.pop()!) ?? []) {
+          if (seen.has(c)) continue;
+          seen.add(c);
+          stack.push(c);
+          out.set(c, [...(out.get(c) ?? []), { id, name: String(s.name) }]);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** Frontend facts on boxes: unused, suggested, how many screens show a component, routes no screen calls. */
+  private decorate(projectId: string, nodes: MapNode[]): MapNode[] {
+    if (!nodes.some((n) => FRONTEND_KINDS.has(n.kind) || n.kind === 'route')) return nodes;
+    const hasFrontend = this.hasFrontend(projectId);
+    if (!hasFrontend) return nodes;
+    const called = new Set(
+      (this.db.all('SELECT DISTINCT route_node_id FROM frontend_calls WHERE project_id = ? AND route_node_id IS NOT NULL', [projectId]) as Row[]).map((r) =>
+        String(r.route_node_id),
+      ),
+    );
+    const showing = nodes.some((n) => n.kind === 'component') ? this.screensShowing(projectId) : new Map();
+    return nodes.map((n) => {
+      if (n.kind === 'route') return { ...n, notCalledByApp: !called.has(n.id) };
+      if (n.kind === 'component') return { ...n, usedOnScreens: showing.get(n.id)?.length ?? 0 };
+      return n;
+    });
+  }
+
+  private hasFrontend(projectId: string): boolean {
+    const row = this.db.get("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND kind IN ('screen', 'app')", [projectId]) as Row | null;
+    return Number(row?.n ?? 0) > 0;
+  }
+
+  private callRows(where: string, params: (string | number)[]): Row[] {
+    return this.db.all(`SELECT ${CALL_COLUMNS} ${CALL_JOINS} ${where} ORDER BY c.trigger_kind DESC, c.call_line, c.evidence_line`, params) as Row[];
+  }
+
+  private callView(r: Row, names: Map<string, string>, componentName: string | null = null, fromOverride?: { id: string; name: string }): FrontendCallView {
+    const via = parseJson<string[]>(r.via_json) ?? [];
+    return {
+      id: String(r.id),
+      fromId: fromOverride?.id ?? String(r.from_node_id),
+      fromName: fromOverride?.name ?? String(r.from_name),
+      componentName,
+      triggerKind: String(r.trigger_kind) as 'open' | 'action',
+      triggerKey: String(r.trigger_key),
+      label: String(r.trigger_kind) === 'open' ? 'On open' : str(r.action_label_llm) ?? String(r.action_label),
+      method: str(r.method),
+      path: str(r.path_pattern) ?? str(r.path_as_written),
+      routeId: str(r.route_node_id),
+      routeName: str(r.route_name),
+      externalName: str(r.external_name),
+      match: String(r.match) as FrontendCallView['match'],
+      via: via.map((id) => ({ id, name: names.get(id) ?? '?' })),
+      evidenceFile: str(r.evidence_file),
+      evidenceLine: num(r.evidence_line),
+    };
+  }
+
+  private namesOf(rows: Row[]): Map<string, string> {
+    const ids = new Set<string>();
+    for (const r of rows) for (const id of parseJson<string[]>(r.via_json) ?? []) ids.add(id);
+    const names = new Map<string, string>();
+    for (const n of this.nodesById([...ids])) names.set(n.id, n.name);
+    return names;
+  }
+
+  /** A screen's, component's or App-wide's calls and links (the Inspector). */
+  private frontendDetail(projectId: string, node: MapNode): FrontendDetail {
+    let rows: { row: Row; componentName: string | null }[];
+    if (node.kind === 'screen') {
+      const tree = this.componentTree(projectId, node.id);
+      rows = this.callRows('WHERE c.project_id = ?', [projectId])
+        .filter((r) => tree.has(String(r.from_node_id)))
+        .map((r) => ({ row: r, componentName: String(r.from_node_id) === node.id ? null : String(r.from_name) }));
+    } else rows = this.callRows('WHERE c.from_node_id = ?', [node.id]).map((r) => ({ row: r, componentName: null }));
+    const names = this.namesOf(rows.map((r) => r.row));
+    const links = (dir: 'in' | 'out', kind: 'renders' | 'navigates'): ScreenLink[] =>
+      (this.db.all(
+        `SELECT DISTINCT o.id, o.name, o.kind, e.trigger_json FROM edges e JOIN nodes o ON o.id = ${dir === 'in' ? 'e.from_node_id' : 'e.to_node_id'}
+         WHERE ${dir === 'in' ? 'e.to_node_id' : 'e.from_node_id'} = ? AND e.kind = ? ORDER BY o.name`,
+        [node.id, kind],
+      ) as Row[]).map((r) => ({
+        nodeId: String(r.id),
+        name: String(r.name),
+        kind: String(r.kind) as NodeKind,
+        label: parseJson<{ label: string }>(r.trigger_json)?.label ?? null,
+      }));
+    return {
+      calls: rows.map(({ row, componentName }) => this.callView(row, names, componentName)),
+      shows: links('out', 'renders'),
+      shownBy: links('in', 'renders'),
+      opens: dedupeLinks(links('out', 'navigates')),
+      openedBy: dedupeLinks(links('in', 'navigates')),
+    };
+  }
+
+  /** The screens that call a route, with the component the call is made in, if any. */
+  private usedBy(projectId: string, routeId: string): FrontendCallView[] {
+    const rows = this.callRows('WHERE c.route_node_id = ?', [routeId]);
+    if (!rows.length) return [];
+    const names = this.namesOf(rows);
+    const showing = this.screensShowing(projectId);
+    const out: FrontendCallView[] = [];
+    for (const r of rows) {
+      if (String(r.from_kind) === 'component') {
+        const screens = showing.get(String(r.from_node_id)) ?? [];
+        if (!screens.length) out.push(this.callView(r, names));
+        for (const s of screens) out.push(this.callView(r, names, String(r.from_name), s));
+      } else out.push(this.callView(r, names));
+    }
+    return out.sort((a, b) => a.fromName.localeCompare(b.fromName));
   }
 
   /** The feature groups, with sizes and the calls between them (the map's Groups view). */
@@ -98,7 +366,48 @@ export class MapReader {
        GROUP BY a.feature_group_id, b.feature_group_id`,
       [projectId],
     ) as Row[]).map((r) => ({ from: String(r.from_g), to: String(r.to_g), calls: Number(r.calls) }));
-    return { groups, links };
+    return { groups, links, ...this.screenGroupLinks(projectId) };
+  }
+
+  /**
+   * The Groups view's left side: each screen (and App-wide), and how many of its backend calls land
+   * in each group. A call made inside a component counts for every screen that shows the component.
+   */
+  private screenGroupLinks(projectId: string): Pick<GroupsOverview, 'screens' | 'screenLinks'> {
+    const boxes = this.db.all(
+      "SELECT id, name, kind, description FROM nodes WHERE project_id = ? AND kind IN ('screen', 'app') ORDER BY kind DESC, name",
+      [projectId],
+    ) as Row[];
+    if (!boxes.length) return { screens: [], screenLinks: [] };
+    // Each call, by the box it's made from, and the group of the route it reaches.
+    const callsFrom = new Map<string, { id: string; group: string | null }[]>();
+    for (const r of this.db.all(
+      // Every call counts on the box; only calls that reach a grouped route make an arrow.
+      `SELECT c.id, c.from_node_id, rt.feature_group_id FROM frontend_calls c LEFT JOIN nodes rt ON rt.id = c.route_node_id
+       WHERE c.project_id = ?`,
+      [projectId],
+    ) as Row[]) {
+      const from = String(r.from_node_id);
+      callsFrom.set(from, [...(callsFrom.get(from) ?? []), { id: String(r.id), group: str(r.feature_group_id) }]);
+    }
+    const screens: GroupsOverview['screens'] = [];
+    const counts = new Map<string, number>();
+    for (const b of boxes) {
+      const id = String(b.id);
+      const tree = String(b.kind) === 'screen' ? this.componentTree(projectId, id) : new Set([id]);
+      const calls = [...tree].flatMap((t) => callsFrom.get(t) ?? []);
+      screens.push({ id, name: String(b.name), kind: String(b.kind) as 'screen' | 'app', description: str(b.description), calls: calls.length });
+      for (const c of calls) {
+        if (!c.group) continue;
+        const key = `${id}|${c.group}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    const screenLinks = [...counts].map(([key, calls]) => {
+      const [from, to] = key.split('|');
+      return { from, to, calls };
+    });
+    return { screens, screenLinks };
   }
 
   flow(routeId: string): FlowInfo | null {
@@ -185,7 +494,11 @@ export class MapReader {
           name: String(r.name),
         }))
       : [];
-    const node = toNode(row);
+    const projectId = String(row.project_id ?? '');
+    const node = this.decorate(projectId, [toNode(row)])[0];
+    const isBox = node.kind === 'screen' || node.kind === 'component' || node.kind === 'app';
+    // Frontend arrows have their own sections; callers and callees stay calls.
+    const plain = (links: NodeLink[]) => links.filter((l) => l.edgeKind !== 'renders' && l.edgeKind !== 'navigates');
     return {
       node: {
         ...node,
@@ -194,12 +507,14 @@ export class MapReader {
         inputsDesc: parseJson(row.inputs_desc_json),
         outputsDesc: parseJson(row.outputs_desc_json),
       },
-      group: node.groupId ? this.groups(String(row.project_id ?? '')).groups.find((g) => g.id === node.groupId) ?? null : null,
-      callers: link('in'),
-      callees: link('out'),
+      group: node.groupId ? this.groups(projectId).groups.find((g) => g.id === node.groupId) ?? null : null,
+      callers: plain(link('in')).filter((l) => !(node.kind === 'route' && l.edgeKind === 'http')),
+      callees: plain(link('out')),
       flows,
       unresolved,
       cycleMembers,
+      frontend: isBox ? this.frontendDetail(projectId, node) : null,
+      usedBy: node.kind === 'route' ? this.usedBy(projectId, node.id) : [],
     };
   }
 
@@ -235,7 +550,8 @@ export class MapReader {
     const like = `%${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
     return (this.db.all(
       `SELECT n.id, n.name, n.kind, n.start_line, f.path AS file_path FROM nodes n LEFT JOIN files f ON f.id = n.file_id
-       WHERE n.project_id = ? AND (n.name LIKE ? ESCAPE '\\' OR n.symbol_key LIKE ? ESCAPE '\\' OR n.route_path LIKE ? ESCAPE '\\')
+       WHERE n.project_id = ? AND n.kind != 'ui_helper'
+         AND (n.name LIKE ? ESCAPE '\\' OR n.symbol_key LIKE ? ESCAPE '\\' OR n.route_path LIKE ? ESCAPE '\\')
        ORDER BY CASE WHEN n.name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(n.name), n.name
        LIMIT ?`,
       [projectId, like, like, like, `${term.replace(/[%_\\]/g, (c) => `\\${c}`)}%`, limit],
@@ -254,7 +570,7 @@ export class MapReader {
    */
   staleCount(projectId: string): number {
     const row = this.db.get(
-      "SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external')",
+      "SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external', 'ui_helper')",
       [projectId],
     ) as Row | null;
     return Number(row?.n ?? 0);
@@ -297,10 +613,15 @@ function toNode(r: Row): MapNode {
     source: String(r.source) as MapNode['source'],
     unresolvedCount: Number(r.unresolved_count ?? 0),
     groupId: str(r.feature_group_id),
+    frontendApp: str(r.frontend_app),
+    screenNames: parseJson(r.screen_names_json),
+    suggested: r.screen_source === 'suggested',
+    unused: r.frontend_reachable !== null && r.frontend_reachable !== undefined && Number(r.frontend_reachable) === 0,
   };
 }
 
 function toEdge(r: Row): MapEdge {
+  const trigger = parseJson<{ kind: string; label: string }>(r.trigger_json);
   return {
     id: String(r.id),
     from: String(r.from_node_id),
@@ -312,7 +633,40 @@ function toEdge(r: Row): MapEdge {
     fireAndForget: Number(r.is_async_fire_and_forget) === 1,
     isBackEdge: Number(r.is_back_edge) === 1,
     source: String(r.source) as MapEdge['source'],
+    label: trigger ? (trigger.kind === 'open' ? null : trigger.label) : null,
   };
+}
+
+/** The "No matching route" marker the Screens view draws unmatched calls to. */
+function missingNode(): MapNode {
+  return {
+    id: MISSING_ID,
+    kind: 'missing',
+    layer: 3,
+    name: 'No matching route',
+    filePath: null,
+    startLine: null,
+    endLine: null,
+    httpMethod: null,
+    routePath: null,
+    routePathResolved: null,
+    signature: null,
+    params: null,
+    returnsType: null,
+    isAsync: false,
+    sccId: null,
+    description: 'The app calls these paths, but no backend route matches them: a typo, an old endpoint, or one still to be built.',
+    descriptionStatus: 'done',
+    source: 'parser',
+    unresolvedCount: 0,
+    groupId: null,
+  };
+}
+
+/** A screen opened from several places: one link, with the first label. */
+function dedupeLinks(links: ScreenLink[]): ScreenLink[] {
+  const seen = new Set<string>();
+  return links.filter((l) => (seen.has(l.nodeId) ? false : (seen.add(l.nodeId), true)));
 }
 
 function str(v: unknown): string | null {

@@ -1,7 +1,7 @@
 // Screen 6: the Inspector (sidebar). Shows the selected box or route: what it is, its inputs and
 // outputs, who calls it and what it calls, the flows it's part of, and its code.
 import { useEffect, useState } from 'react';
-import type { FlowInfo, NodeDetail, NodeLink, SourceSnippet } from '../../../src/shared/protocol';
+import type { FlowInfo, FrontendCallView, FrontendDetail, NodeDetail, NodeLink, ScreenLink, SourceSnippet } from '../../../src/shared/protocol';
 import { GROUP_COLORS } from '../map/GroupNode';
 import { KIND_LABEL } from '../map/kinds';
 import { onEvent, request } from '../rpc';
@@ -69,6 +69,8 @@ export function Inspector() {
   const n = detail.node;
   const select = (id: string) => void request('selection.set', { nodeId: id });
   const hasCode = Boolean(n.filePath) && n.kind !== 'route';
+  /** A screen, component or App-wide: shown by what the user does, not by function calls. */
+  const isBox = n.kind === 'screen' || n.kind === 'component' || n.kind === 'app';
 
   return (
     <div className="inspector">
@@ -100,10 +102,19 @@ export function Inspector() {
           {n.sccId && <span className="tag cycle">in a cycle</span>}
           {n.descriptionStatus === 'stale' && <span className="tag stale">description out of date</span>}
           {n.routePathResolved === false && <span className="tag unresolved">path not fully resolved</span>}
+          {n.screenNames && n.screenNames.length > 0 && <span className="tag">registered as {n.screenNames.join(', ')}</span>}
+          {n.suggested && <span className="tag">suggested screen</span>}
+          {n.unused && <span className="tag stale">unused: no screen shows it</span>}
+          {n.kind === 'component' && (n.usedOnScreens ?? 0) > 1 && <span className="tag">used on {n.usedOnScreens} screens</span>}
+          {n.notCalledByApp && <span className="tag">not called by the app</span>}
         </div>
         <div className="insp-actions">
           {n.kind === 'route' ? (
             <button onClick={() => void request('map.showRoute', { routeId: n.id })}>Trace on map</button>
+          ) : n.kind === 'screen' ? (
+            <button onClick={() => void request('map.showScreen', { screenId: n.id })} title="The screen, its components, the routes it calls and the backend behind them">
+              See end to end
+            </button>
           ) : (
             <button className="secondary" onClick={openMap}>
               Show on map
@@ -142,7 +153,50 @@ export function Inspector() {
       </Section>
 
       {n.kind !== 'db' && n.kind !== 'external' && (
-        <ChangeRequest key={n.id} targetId={n.id} target={n.kind === 'route' ? `${n.httpMethod} ${n.routePath}` : n.name} isRoute={n.kind === 'route'} />
+        <ChangeRequest
+          key={n.id}
+          targetId={n.id}
+          target={n.kind === 'route' ? `${n.httpMethod} ${n.routePath}` : n.name}
+          isRoute={n.kind === 'route'}
+          isBox={isBox}
+        />
+      )}
+
+      {detail.frontend && <FrontendSections frontend={detail.frontend} self={n.id} kind={n.kind} onSelect={select} />}
+
+      {n.kind === 'component' && n.inputsDesc && n.inputsDesc.length > 0 && (
+        <Section title="Props">
+          <table className="insp-params">
+            <tbody>
+              {n.inputsDesc.map((p) => (
+                <tr key={p.name}>
+                  <td className="mono">{p.name}</td>
+                  <td>{p.meaning}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Section>
+      )}
+
+      {n.kind === 'route' && detail.usedBy.length > 0 && (
+        <Section title={`Used by · ${new Set(detail.usedBy.map((u) => u.fromId)).size} ${new Set(detail.usedBy.map((u) => u.fromId)).size === 1 ? 'screen' : 'screens'}`}>
+          <ul className="insp-list">
+            {detail.usedBy.map((u, i) => (
+              <li key={`${u.id}-${i}`}>
+                <button className="link" onClick={() => select(u.fromId)}>
+                  {u.fromName}
+                </button>
+                <span className="muted small">
+                  {' '}
+                  {u.triggerKind === 'open' ? 'when it opens' : `“${u.label}”`}
+                  {u.componentName ? ` · in ${u.componentName}` : ''}
+                  {u.match === 'inferred' ? ' · inferred by the AI' : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Section>
       )}
 
       {n.kind === 'route' && flow && (
@@ -168,7 +222,7 @@ export function Inspector() {
         </Section>
       )}
 
-      {n.kind !== 'route' && n.kind !== 'db' && n.kind !== 'external' && (
+      {n.kind !== 'route' && n.kind !== 'db' && n.kind !== 'external' && !isBox && (
         <Section title="Inputs and outputs">
           {n.params && n.params.length > 0 ? (
             <table className="insp-params">
@@ -212,8 +266,8 @@ export function Inspector() {
         </Section>
       )}
 
-      <Links title="Called by" links={detail.callers} onSelect={select} empty="Nothing on the map calls this." />
-      {n.kind !== 'route' && <Links title="Calls" links={detail.callees} onSelect={select} empty="Calls nothing on the map." />}
+      {!isBox && <Links title="Called by" links={detail.callers} onSelect={select} empty="Nothing on the map calls this." />}
+      {n.kind !== 'route' && !isBox && <Links title="Calls" links={detail.callees} onSelect={select} empty="Calls nothing on the map." />}
 
       {detail.flows.length > 0 && n.kind !== 'route' && (
         <Section title={`Part of ${detail.flows.length} ${detail.flows.length === 1 ? 'flow' : 'flows'}`}>
@@ -288,7 +342,7 @@ export function Inspector() {
  * Screen 7: Send to agent. The user describes a change; FlowMap packages it with the code and context
  * around this box and hands it to Claude Code in a terminal (or copies it to the clipboard).
  */
-function ChangeRequest({ targetId, target, isRoute }: { targetId: string; target: string; isRoute: boolean }) {
+function ChangeRequest({ targetId, target, isRoute, isBox }: { targetId: string; target: string; isRoute: boolean; isBox: boolean }) {
   const [prompt, setPrompt] = useState('');
   const [preview, setPreview] = useState<{ markdown: string; characters: number } | null>(null);
   const [destination, setDestination] = useState<'claude_code' | 'clipboard' | null>(null);
@@ -365,7 +419,9 @@ function ChangeRequest({ targetId, target, isRoute }: { targetId: string; target
       <p className="muted small">
         {isRoute
           ? 'Sends your request with this route’s whole flow and its handler’s code.'
-          : 'Sends your request with this code, the code it calls, who calls it, and the flows it’s part of.'}
+          : isBox
+            ? 'Sends your request with this code, its components, the helpers it calls the backend through, and the backend flow behind each route it calls.'
+            : 'Sends your request with this code, the code it calls, who calls it, and the flows it’s part of.'}
         {destination === 'clipboard' && ' Claude Code isn’t installed, so it’s copied to the clipboard instead.'}
       </p>
       {message && <p className={message.kind === 'ok' ? 'success small' : 'error small'}>{message.text}</p>}
@@ -376,6 +432,91 @@ function ChangeRequest({ targetId, target, isRoute }: { targetId: string; target
         </>
       )}
     </Section>
+  );
+}
+
+/** A screen's, component's or App-wide's backend calls by trigger, and what it shows and opens (spec §4e step 11). */
+function FrontendSections({ frontend, self, kind, onSelect }: { frontend: FrontendDetail; self: string; kind: string; onSelect: (id: string) => void }) {
+  const byLabel = new Map<string, FrontendCallView[]>();
+  for (const c of frontend.calls) byLabel.set(c.label, [...(byLabel.get(c.label) ?? []), c]);
+  const screenLinks = (title: string, links: ScreenLink[], withLabel: boolean) =>
+    links.length > 0 && (
+      <Section title={`${title} · ${links.length}`}>
+        <ul className="insp-list">
+          {links.map((l) => (
+            <li key={l.nodeId}>
+              <button className="link" onClick={() => onSelect(l.nodeId)}>
+                {l.name}
+              </button>
+              {withLabel && l.label && <span className="muted small"> “{l.label}”</span>}
+            </li>
+          ))}
+        </ul>
+      </Section>
+    );
+  return (
+    <>
+      <Section title={`Backend calls · ${frontend.calls.length}`}>
+        {frontend.calls.length === 0 ? (
+          <p className="muted">{kind === 'component' ? 'Makes no backend calls of its own.' : 'Makes no backend calls.'}</p>
+        ) : (
+          [...byLabel].map(([label, calls]) => (
+            <div key={label} className="insp-trigger">
+              <div className={`insp-trigger-label${calls[0].triggerKind === 'open' ? ' open' : ''}`}>{label}</div>
+              <ul className="insp-list">
+                {calls.map((c) => (
+                  <li key={c.id}>
+                    {c.routeId ? (
+                      <button className="link" onClick={() => onSelect(c.routeId!)}>
+                        {c.routeName}
+                      </button>
+                    ) : c.externalName ? (
+                      <span>{c.externalName} <span className="muted small">(service)</span></span>
+                    ) : (
+                      <span className="error">
+                        {c.method} {c.path}{' '}
+                        <span className="small">{c.match === 'unresolved' ? "(URL couldn't be worked out)" : '(no matching route)'}</span>
+                      </span>
+                    )}
+                    {c.match === 'inferred' && <span className="muted small"> · inferred by the AI</span>}
+                    {(c.componentName || c.via.length > 0) && (
+                      <div className="muted small">
+                        {c.componentName && c.fromId !== self ? (
+                          <>
+                            in{' '}
+                            <button className="link" onClick={() => onSelect(c.fromId)}>
+                              {c.componentName}
+                            </button>
+                            {c.via.length ? ' · ' : ''}
+                          </>
+                        ) : null}
+                        {c.via.length > 0 && (
+                          <>
+                            via{' '}
+                            {c.via.map((v, i) => (
+                              <span key={v.id}>
+                                {i > 0 && ' → '}
+                                <button className="link" onClick={() => onSelect(v.id)}>
+                                  {v.name}
+                                </button>
+                              </span>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))
+        )}
+      </Section>
+      {screenLinks('Shows', frontend.shows, false)}
+      {screenLinks(kind === 'component' ? 'Shown in' : 'Shown by', frontend.shownBy, false)}
+      {screenLinks('Opens', frontend.opens, true)}
+      {screenLinks('Opened from', frontend.openedBy, true)}
+    </>
   );
 }
 
