@@ -418,4 +418,16 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_frontend_calls_route ON frontend_calls (route_node_id);
     `,
   },
+  {
+    // Editing the app brief no longer makes descriptions stale (2026-12-02): the new brief is used for
+    // new and changed code only. Descriptions and flow summaries a past brief edit marked are current again.
+    version: 5,
+    sql: /* sql */ `
+      UPDATE flows SET summary_status = 'done'
+        WHERE summary_status = 'stale' AND summary IS NOT NULL
+          AND route_node_id IN (SELECT id FROM nodes WHERE stale_reason = 'brief_changed');
+      UPDATE nodes SET description_status = 'done', stale_reason = NULL
+        WHERE stale_reason = 'brief_changed' AND description IS NOT NULL;
+    `,
+  },
 ];

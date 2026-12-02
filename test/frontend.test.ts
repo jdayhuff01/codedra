@@ -1,6 +1,6 @@
 // Build step 7 (spec §4e): frontend screens and components linked to backend routes.
 // Each frontend fixture is copied next to a backend fixture, as in a real repo with both.
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import type { BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages';
@@ -323,8 +323,36 @@ describe('stored, read back and described', () => {
   });
 });
 
-describe('migration v4', () => {
-  it('keeps every node and edge when the tables are rebuilt', () => {
+describe('one package.json for server code and a React UI (a VS Code extension with a React panel)', () => {
+  it('keeps the server side on the backend map, and only what the UI uses as frontend', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'flowmap-mixed-'));
+    dirs.push(dir);
+    const put = (rel: string, text: string) => {
+      mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      writeFileSync(path.join(dir, rel), text);
+    };
+    put('package.json', JSON.stringify({ name: 'ext', dependencies: { react: '18.0.0', 'react-dom': '18.0.0' } }));
+    put('src/extension.ts', "import * as vscode from 'vscode';\nimport { scan } from './host/scan';\nexport function activate() { scan(); }\n");
+    put('src/host/scan.ts', "import { promises as fs } from 'node:fs';\nimport { sortBy } from './sort';\nexport async function scan() { return sortBy(await fs.readdir('.')); }\n");
+    put('src/host/sort.ts', 'export function sortBy(xs: string[]) { return [...xs].sort(); }\n'); // Pure, but only server code uses it.
+    put('src/shared/format.ts', 'export function formatCount(n: number) { return String(n); }\n');
+    put('src/host/report.ts', "import * as path from 'path';\nimport { formatCount } from '../shared/format';\nexport function report() { return path.join(formatCount(1)); }\n");
+    put('webview/App.tsx', "import { formatCount } from '../src/shared/format';\nexport function App() { return <div>{formatCount(2)}</div>; }\n");
+    put('webview/unused.ts', 'export function leftOver() { return 1; }\n'); // Nothing imports it: unused frontend code.
+    const map = await mapOf(dir, []);
+    const kindOf = (name: string) => [...map.graph.nodes.values()].find((n) => n.name === name)?.kind;
+    expect(kindOf('activate')).toBe('function');
+    expect(kindOf('scan')).toBe('function');
+    expect(kindOf('sortBy')).toBe('function');
+    expect(kindOf('report')).toBe('function');
+    // Used by the UI as well as the server: the UI's.
+    expect(kindOf('formatCount')).toBe('ui_helper');
+    expect(kindOf('leftOver')).toBe('ui_helper');
+  });
+});
+
+describe('migrations v4 and v5', () => {
+  it('keeps every node and edge when the tables are rebuilt, and un-stales descriptions a brief edit marked', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'flowmap-migrate-'));
     dirs.push(dir);
     const file = path.join(dir, 'old.db');
@@ -334,10 +362,15 @@ describe('migration v4', () => {
     old.sql.run(`INSERT INTO nodes (id, symbol_key, project_id, kind, layer, name, source, created_at, updated_at) VALUES ('a', 'f#a', ?, 'function', 2, 'a', 'parser', ?, ?)`, [p.id, ts, ts]);
     old.sql.run(`INSERT INTO nodes (id, symbol_key, project_id, kind, layer, name, source, description, created_at, updated_at) VALUES ('b', 'f#b', ?, 'function', 2, 'b', 'parser', 'kept', ?, ?)`, [p.id, ts, ts]);
     old.sql.run(`INSERT INTO edges (id, edge_key, project_id, from_node_id, to_node_id, kind, source, created_at, updated_at) VALUES ('e', 'a→b#1', ?, 'a', 'b', 'call', 'parser', ?, ?)`, [p.id, ts, ts]);
+    old.sql.run(
+      `INSERT INTO nodes (id, symbol_key, project_id, kind, layer, name, source, description, description_status, stale_reason, created_at, updated_at) VALUES ('c', 'f#c', ?, 'function', 2, 'c', 'parser', 'old brief', 'stale', 'brief_changed', ?, ?)`,
+      [p.id, ts, ts],
+    );
     old.close();
     const migrated = new Store(file);
-    expect(migrated.schemaVersion()).toBe(4);
+    expect(migrated.schemaVersion()).toBe(5);
     expect(migrated.sql.get("SELECT description FROM nodes WHERE id = 'b'")).toEqual({ description: 'kept' });
+    expect(migrated.sql.get("SELECT description_status, stale_reason FROM nodes WHERE id = 'c'")).toEqual({ description_status: 'done', stale_reason: null });
     expect(migrated.sql.get("SELECT from_node_id, to_node_id FROM edges WHERE id = 'e'")).toEqual({ from_node_id: 'a', to_node_id: 'b' });
     // The new kinds are allowed, and deleting a node still cascades to its edges.
     migrated.sql.run(`INSERT INTO nodes (id, symbol_key, project_id, kind, layer, name, source, created_at, updated_at) VALUES ('s', 'f#S', ?, 'screen', 0, 'S', 'parser', ?, ?)`, [p.id, ts, ts]);

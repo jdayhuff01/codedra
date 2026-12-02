@@ -54,6 +54,17 @@ describe('indexWorkspace', () => {
     expect(await paths()).toEqual(['backend/main.py', 'scratch.py', 'src/app.ts']);
   });
 
+  it('leaves out what .flowmap/.flowmapignore lists, relative to the workspace root', async () => {
+    write('.flowmap/.flowmapignore', '# test apps\nfixtures/\n/scripts/\n*.stories.tsx\n!keep.stories.tsx\n');
+    write('src/app.ts');
+    write('src/Button.stories.tsx');
+    write('src/keep.stories.tsx');
+    write('fixtures/express-app/index.js');
+    write('scripts/seed.ts');
+    write('src/scripts/run.ts'); // `/scripts/` only matches at the root.
+    expect(await paths()).toEqual(['src/app.ts', 'src/keep.stories.tsx', 'src/scripts/run.ts']);
+  });
+
   it('applies the user exclude patterns', async () => {
     write('src/app.ts');
     write('scripts/seed.ts');

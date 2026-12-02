@@ -57,6 +57,58 @@ export interface FrontendMap {
 
 /** Packages that make a file backend code even inside a frontend app's folder. */
 const BACKEND_PACKAGES = new Set(['express', 'fastify', 'koa', '@nestjs/core', '@nestjs/common', 'hono']);
+/**
+ * Modules only a server, script or editor extension can use, never a browser or phone: a file that
+ * imports one isn't frontend code, even when the package.json beside it lists React (a VS Code
+ * extension with a React panel, or Express and React in one package).
+ */
+const NODE_ONLY = new Set([
+  'vscode', 'fs', 'fs/promises', 'path', 'os', 'child_process', 'crypto', 'http', 'https', 'http2', 'net', 'tls',
+  'dgram', 'dns', 'cluster', 'worker_threads', 'stream', 'zlib', 'readline', 'module', 'v8', 'vm', 'perf_hooks',
+  'process', 'tty', 'inspector', 'async_hooks',
+]);
+const isServerImport = (source: string) => source.startsWith('node:') || NODE_ONLY.has(source) || BACKEND_PACKAGES.has(source);
+
+/**
+ * Which JavaScript files are frontend code (spec §4e step 2). A file in a frontend app's folder is
+ * frontend unless it is server-side: it holds route handlers, imports a Node or server-only module, or
+ * is only imported by such files. Files the app's components import are frontend whatever else
+ * imports them. Files nothing imports stay frontend, so unused frontend code is still found.
+ */
+export function frontendFiles(index: ProjectIndex, apps: readonly FrontendApp[], backendFiles: ReadonlySet<string>): ParsedFile[] {
+  const candidates = new Map<string, ParsedFile>();
+  for (const file of index.files.values()) {
+    if (file.language !== 'python' && appOf(apps, file.path)) candidates.set(file.path, file);
+  }
+  const importsOf = (file: ParsedFile): string[] => {
+    const out: string[] = [];
+    const sources = [...file.imports.map((i) => i.source), ...file.exportStar];
+    for (const e of Object.values(file.exports)) if ('from' in e) sources.push(e.from);
+    for (const source of new Set(sources)) {
+      const target = index.modules.resolveJs(file.path, source);
+      if (target.k === 'file' && candidates.has(target.path)) out.push(target.path);
+    }
+    return out;
+  };
+  const serverOwn = (file: ParsedFile) => backendFiles.has(file.path) || file.imports.some((i) => isServerImport(i.source));
+  const closure = (seeds: Iterable<string>, skip: ReadonlySet<string>): Set<string> => {
+    const seen = new Set<string>();
+    const queue = [...seeds].filter((p) => !skip.has(p));
+    while (queue.length) {
+      const p = queue.pop()!;
+      if (seen.has(p)) continue;
+      seen.add(p);
+      for (const next of importsOf(candidates.get(p)!)) if (!seen.has(next) && !skip.has(next)) queue.push(next);
+    }
+    return seen;
+  };
+  const server = new Set([...candidates.values()].filter(serverOwn).map((f) => f.path));
+  // What the components use, then what server code uses (unless the components use it too).
+  const withUi = [...candidates.values()].filter((f) => !server.has(f.path) && (f.jsx?.length || f.functions.some((fn) => fn.returnsJsx)));
+  const ui = closure(withUi.map((f) => f.path), server);
+  const serverSide = closure(server, ui);
+  return [...candidates.values()].filter((f) => !serverSide.has(f.path));
+}
 const HANDLER_PROP = /^on[A-Z]/;
 const NAVIGATE_METHODS = new Set(['navigate', 'push', 'replace']);
 const NAVIGATOR_OBJECT = /navigation|navigator|router|nav$/i;
@@ -103,12 +155,7 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
     }
   }
   const files = new Map<string, { file: ParsedFile; app: FrontendApp }>();
-  for (const file of index.files.values()) {
-    if (file.language === 'python' || backendFiles.has(file.path)) continue;
-    if (file.imports.some((i) => BACKEND_PACKAGES.has(i.source))) continue;
-    const app = appOf(apps, file.path);
-    if (app) files.set(file.path, { file, app });
-  }
+  for (const file of frontendFiles(index, apps, backendFiles)) files.set(file.path, { file, app: appOf(apps, file.path)! });
   if (!files.size) return result;
 
   const topOf = (file: string, fnKey: string): string => {

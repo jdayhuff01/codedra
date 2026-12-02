@@ -223,22 +223,6 @@ export class LlmStore {
     this.markStale(routeId, reason);
   }
 
-  /**
-   * The user edited the app brief (spec §5): every description was written against the old one.
-   * Marked stale, not rewritten; `FlowMap: Refresh Descriptions` rewrites them when the user chooses.
-   */
-  markAllStaleForBrief(projectId: string): number {
-    const row = this.db.get("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external', 'ui_helper')", [projectId]) as Row | null;
-    this.transaction(() => {
-      this.db.run(
-        "UPDATE nodes SET description_status = 'stale', stale_reason = 'brief_changed' WHERE project_id = ? AND description_status = 'done' AND kind NOT IN ('db', 'external', 'ui_helper')",
-        [projectId],
-      );
-      this.db.run("UPDATE flows SET summary_status = 'stale' WHERE project_id = ? AND summary_status = 'done'", [projectId]);
-    });
-    return Number(row?.n ?? 0);
-  }
-
   edges(projectId: string): EdgeInfo[] {
     return (this.db.all(
       `SELECT id, from_node_id, to_node_id, kind, seq, call_line, call_text, is_back_edge, is_async_fire_and_forget

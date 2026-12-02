@@ -4,14 +4,10 @@
 // No LLM: changed functions are marked stale. When the user clicks Update, the LLM passes run on
 // what's out of date only: new functions are described, changed ones go through the impact review,
 // and only what the review flags is rewritten.
-import { createHash } from 'node:crypto';
-import { promises as fs } from 'node:fs';
-import * as path from 'node:path';
 import type { EventMap, EventType, ScanStage } from '../../shared/protocol';
 import { indexWorkspace } from '../indexer/fileIndexer';
 import { detectFrontendApps } from '../frontend/apps';
 import { detectFrameworks } from '../indexer/frameworks';
-import { BRIEF_PATH } from '../llm/briefAgent';
 import { LlmCancelledError } from '../llm/client';
 import type { Parsers } from '../parser/treeSitter';
 import type { DefinitionLookup } from '../resolve/callResolver';
@@ -117,27 +113,6 @@ export class IncrementalUpdater {
     return this.running;
   }
 
-  /**
-   * The app brief file changed. If it differs from the brief the descriptions were written with, they
-   * are all marked stale (spec §5) but nothing is rewritten until the user clicks Update.
-   */
-  async briefChanged(): Promise<number> {
-    if (this.running || this.o.fullScanRunning()) return 0;
-    const { llmStore, project } = this.o;
-    let text: string;
-    try {
-      text = await fs.readFile(path.join(project.rootPath, BRIEF_PATH), 'utf8');
-    } catch {
-      return 0;
-    }
-    const hash = createHash('sha256').update(text).digest('hex');
-    const previous = llmStore.briefHash(project.id);
-    if (!previous || previous === hash) return 0;
-    const count = llmStore.markAllStaleForBrief(project.id);
-    llmStore.setBriefHash(project.id, hash);
-    this.o.emit('map.updated', { changedNodeIds: [], removedNodeIds: [] });
-    return count;
-  }
 
   cancel(): void {
     this.controller?.abort();

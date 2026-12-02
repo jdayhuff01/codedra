@@ -52,8 +52,6 @@ export interface LlmPassResult {
   /** Why the LLM stages stopped early, if they did. */
   skipped: null | 'no_brief' | 'declined';
   briefGenerated: boolean;
-  /** The brief file was edited since it was last used: descriptions were marked stale. */
-  briefChanged: boolean;
   edgesInferred: number;
   edgesRejected: number;
   described: number;
@@ -71,7 +69,6 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
   const result: LlmPassResult = {
     skipped: null,
     briefGenerated: false,
-    briefChanged: false,
     edgesInferred: 0,
     edgesRejected: 0,
     described: 0,
@@ -93,7 +90,8 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     return o.confirm(count);
   };
 
-  // App brief: reused if .flowmap/app-brief.md exists. An edit since last time marks descriptions stale.
+  // App brief: reused if .flowmap/app-brief.md exists. An edited brief is used for new and changed code
+  // from now on; descriptions already written are kept (no rewrite of everything).
   o.onStage('brief');
   o.onProgress('brief', 0, 1);
   const digest = await buildDigest(store, llmStore, reader, project.id, root);
@@ -106,11 +104,6 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     files: llmStore.files(project.id).map((f) => f.path),
     signal,
   });
-  const previousHash = llmStore.briefHash(project.id);
-  if (previousHash && previousHash !== brief.hash) {
-    llmStore.markAllStaleForBrief(project.id);
-    result.briefChanged = true;
-  }
   llmStore.setBriefHash(project.id, brief.hash);
   result.briefGenerated = brief.generated;
   o.onProgress('brief', 1, 1);

@@ -13,6 +13,17 @@
       "preLaunchTask": "npm: build"
     },
     {
+      "name": "Run FlowMap (this repo)",
+      "type": "extensionHost",
+      "request": "launch",
+      "args": [
+        "--extensionDevelopmentPath=${workspaceFolder}",
+        "${workspaceFolder}/.vscode/flowmap-self.code-workspace"
+      ],
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "preLaunchTask": "npm: build"
+    },
+    {
       "name": "Run FlowMap (Express fixture)",
       "type": "extensionHost",
       "request": "launch",

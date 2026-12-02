@@ -1,5 +1,6 @@
 // FileIndexer (spec §4): walks the workspace, respects .gitignore files (including nested ones),
-// the default excludes and the user's excludes, then hashes and measures every source file.
+// the default excludes, .flowmap/.flowmapignore and the user's excludes, then hashes and measures
+// every source file.
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
@@ -87,7 +88,10 @@ export async function indexWorkspace(options: IndexOptions): Promise<IndexResult
   const files: IndexedFile[] = [];
   const manifests: string[] = [];
 
-  const rootMatcher = ignore().add([...DEFAULT_EXCLUDES]).add([...(options.exclude ?? [])]);
+  const rootMatcher = ignore()
+    .add([...DEFAULT_EXCLUDES])
+    .add([...(options.exclude ?? [])])
+    .add(await readFlowmapIgnore(root));
   const rootLayers: IgnoreLayer[] = [{ base: '', matcher: rootMatcher }];
 
   const isIgnored = (layers: IgnoreLayer[], relPath: string, isDir: boolean): boolean => {
@@ -135,6 +139,20 @@ export async function indexWorkspace(options: IndexOptions): Promise<IndexResult
   await walk('', rootLayers);
   options.onProgress?.(files.length);
   return { files, manifests };
+}
+
+/**
+ * The project's own list of files and folders to leave off the map, in gitignore syntax, relative to
+ * the workspace root. Kept in .flowmap/ so it can be committed and shared with the team.
+ */
+export const FLOWMAP_IGNORE_PATH = '.flowmap/.flowmapignore';
+
+async function readFlowmapIgnore(root: string): Promise<string> {
+  try {
+    return await fs.readFile(path.join(root, FLOWMAP_IGNORE_PATH), 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 async function withGitignore(absDir: string, relDir: string, layers: IgnoreLayer[]): Promise<IgnoreLayer[]> {

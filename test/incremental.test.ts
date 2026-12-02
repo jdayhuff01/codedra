@@ -279,19 +279,16 @@ describe('the Update button (spec §5 typical cost)', () => {
     expect(node('PaymentService.charge').descriptionStatus).toBe('stale');
   });
 
-  it('marks everything stale when the brief is edited, and rewrites it on Update', async () => {
+  it('keeps every description when the brief is edited, and uses the new brief for changed code only', async () => {
     writeFileSync(path.join(root, '.flowmap/app-brief.md'), '# A different brief');
-    const marked = await updater.briefChanged();
-    expect(marked).toBeGreaterThan(10);
+    await updater.updateDescriptions();
     expect(fake.calls).toEqual([]);
+    expect(new MapReader(store.sql).graph(project.id, null).nodes.filter((n) => n.descriptionStatus === 'stale')).toEqual([]);
     edit('src/lib/mailer.ts', 'Sending', 'Sending email');
     await saveThenUpdate();
-    // The function whose code changed is reviewed; everything stale from the brief edit is rewritten.
-    const kinds = fake.calls.map((c) => c.kind);
-    expect(kinds.filter((k) => k === 'review')).toHaveLength(1);
-    expect(fake.calls.find((c) => c.kind === 'review')!.text).toContain('## C1: sendEmail');
-    expect(kinds.filter((k) => k.startsWith('describe')).length).toBeGreaterThan(10);
-    expect(new MapReader(store.sql).graph(project.id, null).nodes.filter((n) => n.descriptionStatus !== 'done')).toEqual([]);
+    // Only the function whose code changed is looked at again.
+    expect(fake.calls.map((c) => c.kind)).toEqual(['review']);
+    expect(fake.calls[0].text).toContain('## C1: sendEmail');
   });
 });
 

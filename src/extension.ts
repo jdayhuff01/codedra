@@ -17,6 +17,7 @@ import type { ParseCache } from './host/scan/parserMap';
 import { ScanService } from './host/scan/scanService';
 import { SettingsService } from './host/settings';
 import { FlowMapStatusBar } from './host/statusBar';
+import { FLOWMAP_IGNORE_PATH } from './host/indexer/fileIndexer';
 import { BRIEF_PATH } from './host/llm/briefAgent';
 import { LlmClient } from './host/llm/client';
 import { LlmStore } from './host/store/llmStore';
@@ -302,30 +303,20 @@ export function activate(context: vscode.ExtensionContext): void {
       existingWs()?.updater.notify();
     };
     const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py}'));
-    const brief = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, BRIEF_PATH));
-    let briefTimer: ReturnType<typeof setTimeout> | null = null;
-    const onBrief = () => {
-      if (briefTimer) clearTimeout(briefTimer);
-      briefTimer = setTimeout(async () => {
-        const n = (await existingWs()?.updater.briefChanged()) ?? 0;
-        if (n > 0) {
-          const choice = await vscode.window.showInformationMessage(
-            `FlowMap: the app brief changed, so ${n} descriptions may be out of date. Update them now?`,
-            'Update',
-            'Later',
-          );
-          if (choice === 'Update') void updateDescriptions();
-        }
-      }, 1500);
-    };
+    // Editing the app brief needs no watcher: the next description run reads it, and descriptions
+    // already written are kept.
+    // Editing .flowmap/.flowmapignore drops newly ignored files from the map and adds back the rest.
+    const ignoreFile = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, FLOWMAP_IGNORE_PATH));
+    const onIgnore = () => existingWs()?.updater.notify();
     context.subscriptions.push(
       sources,
       sources.onDidChange(onSource),
       sources.onDidCreate(onSource),
       sources.onDidDelete(onSource),
-      brief,
-      brief.onDidChange(onBrief),
-      brief.onDidCreate(onBrief),
+      ignoreFile,
+      ignoreFile.onDidChange(onIgnore),
+      ignoreFile.onDidCreate(onIgnore),
+      ignoreFile.onDidDelete(onIgnore),
     );
   }
 
