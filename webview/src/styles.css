@@ -547,6 +547,9 @@ table.routes td.method {
 .fm-method.method-put,
 .fm-method.method-patch { background: var(--vscode-charts-orange, #d18616); }
 .fm-method.method-delete { background: var(--vscode-charts-red, #f14c4c); }
+/* Message handlers and commands: entry points that aren't HTTP routes */
+.fm-method.method-msg { background: var(--vscode-charts-purple, #b180d7); }
+.fm-method.method-cmd { background: var(--vscode-charts-yellow, #cca700); }
 
 .fm-node-sub,
 .fm-node-file {
@@ -774,7 +777,18 @@ table.routes td.method {
 }
 .fm-screen-box.expanded .fm-screen-box-name { white-space: normal; }
 .fm-screen-box-desc { font-size: 12px; line-height: 1.4; }
-.fm-screen-box-hint { font-size: 11px; color: var(--vscode-textLink-foreground); }
+
+/* Any box clicked once: grows to show its whole description, above its neighbours; a second click zooms in */
+.fm-click-hint { font-size: 11px; color: var(--vscode-textLink-foreground); margin-top: 4px; }
+.fm-node.expanded,
+.fm-group.expanded {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+.fm-node.expanded .fm-name { white-space: normal; }
+.fm-node-desc.full { display: block; -webkit-line-clamp: unset; overflow: visible; font-size: 11.5px; line-height: 1.4; }
+.fm-group.expanded .fm-group-desc { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .react-flow__node.fm-dim { opacity: 0.3; }
 .react-flow__node.fm-lit .fm-group { outline: 2px solid var(--fm-screen); outline-offset: 1px; }
 

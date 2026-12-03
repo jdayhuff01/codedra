@@ -244,7 +244,8 @@ export class MapReader {
     );
     const showing = nodes.some((n) => n.kind === 'component') ? this.screensShowing(projectId) : new Map();
     return nodes.map((n) => {
-      if (n.kind === 'route') return { ...n, notCalledByApp: !called.has(n.id) };
+      // Commands are run by the user, never called by a screen.
+      if (n.kind === 'route') return { ...n, notCalledByApp: n.httpMethod !== 'CMD' && !called.has(n.id) };
       if (n.kind === 'component') return { ...n, usedOnScreens: showing.get(n.id)?.length ?? 0 };
       return n;
     });
@@ -292,8 +293,14 @@ export class MapReader {
   /** A screen's, component's or App-wide's calls and links (the Inspector). */
   private frontendDetail(projectId: string, node: MapNode): FrontendDetail {
     let rows: { row: Row; componentName: string | null }[];
+    const tree = node.kind === 'screen' ? this.componentTree(projectId, node.id) : new Set([node.id]);
+    const listens = [...tree].flatMap((id) =>
+      (this.db.all(
+        'SELECT l.name, l.file, l.line, n.name AS from_name FROM frontend_listens l JOIN nodes n ON n.id = l.from_node_id WHERE l.from_node_id = ? ORDER BY l.name',
+        [id],
+      ) as Row[]).map((r) => ({ name: String(r.name), file: str(r.file), line: num(r.line), componentName: id === node.id ? null : String(r.from_name) })),
+    );
     if (node.kind === 'screen') {
-      const tree = this.componentTree(projectId, node.id);
       rows = this.callRows('WHERE c.project_id = ?', [projectId])
         .filter((r) => tree.has(String(r.from_node_id)))
         .map((r) => ({ row: r, componentName: String(r.from_node_id) === node.id ? null : String(r.from_name) }));
@@ -316,6 +323,7 @@ export class MapReader {
       shownBy: links('in', 'renders'),
       opens: dedupeLinks(links('out', 'navigates')),
       openedBy: dedupeLinks(links('in', 'navigates')),
+      listens,
     };
   }
 

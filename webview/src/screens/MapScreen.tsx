@@ -19,7 +19,7 @@ import type { DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
-import { connected, flowFrom, isLit, layout, layoutBoxes, visibleGraph, type Highlight } from '../map/graph';
+import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
   GROUP_HEIGHT,
   GROUP_WIDTH,
@@ -42,14 +42,43 @@ type View =
   | { kind: 'screens' }
   | { kind: 'group'; id: string }
   | { kind: 'route'; id: string }
-  | { kind: 'screen'; id: string };
+  | { kind: 'screen'; id: string }
+  /** One box and everything connected to it: what leads to it and what it calls. */
+  | { kind: 'focus'; id: string };
 
 const encode = (v: View) => ('id' in v ? `${v.kind}:${v.id}` : v.kind);
 const decode = (s: string): View => {
   const [kind, id] = s.split(/:(.*)/);
-  if (kind === 'group' || kind === 'route' || kind === 'screen') return { kind, id };
+  if (kind === 'group' || kind === 'route' || kind === 'screen' || kind === 'focus') return { kind, id };
   return kind === 'groups' ? { kind: 'groups' } : kind === 'screens' ? { kind: 'screens' } : { kind: 'all' };
 };
+
+/**
+ * Where a second click on a box takes the user (the zoomed-in view of that box), with the hint the
+ * expanded box shows. Null when there's nothing closer to show.
+ */
+function zoomOf(n: Node): { view: View; hint: string } | null {
+  if (n.type === 'featureGroup') return { view: { kind: 'group', id: n.id }, hint: 'Click again to open the group' };
+  if (n.type === 'screenBox') {
+    return (n as ScreenBoxFlowNode).data.screen.kind === 'app'
+      ? { view: { kind: 'screens' }, hint: 'Click again to see its parts' }
+      : { view: { kind: 'screen', id: n.id }, hint: 'Click again to see it end to end' };
+  }
+  switch ((n as CodeFlowNode).data.node.kind) {
+    case 'route':
+      return { view: { kind: 'route', id: n.id }, hint: 'Click again to open its flow' };
+    case 'screen':
+    case 'component':
+      return { view: { kind: 'screen', id: n.id }, hint: 'Click again to see it end to end' };
+    case 'app':
+      return { view: { kind: 'screens' }, hint: 'Click again to see its parts' };
+    case 'missing':
+    case 'ui_helper':
+      return null;
+    default:
+      return { view: { kind: 'focus', id: n.id }, hint: 'Click again to see everything connected to it' };
+  }
+}
 
 /** What's on the canvas: the code map for a view, or the Groups overview. */
 type Laid =
@@ -82,9 +111,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const [screenLinks, setScreenLinks] = useState(false);
   const [laid, setLaid] = useState<Laid | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  /** Groups view: the screen clicked once, shown with its description and the groups it reaches lit. */
+  /**
+   * The box clicked once: it shows its whole description and what it's connected to is lit. A second
+   * click zooms in on it (zoomOf).
+   */
   const [expanded, setExpanded] = useState<string | null>(null);
   useEffect(() => setExpanded(null), [view]);
+  /** Views zoomed out of, for the Back button. */
+  const [history, setHistory] = useState<View[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [legend, setLegend] = useState(false);
@@ -115,6 +149,8 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
       onEvent('selection.changed', ({ nodeId }) => {
         setSelected(nodeId);
+        // Something else selected (search, Inspector, editor): the expanded box closes.
+        setExpanded((e) => (e === nodeId ? e : null));
         // Selected somewhere else (search, Inspector, routes list, editor): bring it into view.
         centreOn.current = nodeId && nodeId !== clicked.current ? nodeId : null;
         clicked.current = null;
@@ -196,13 +232,19 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           })),
         };
       } else {
-        const graph = await request('map.getGraph', {
+        let graph = await request('map.getGraph', {
           routeId: view.kind === 'route' ? view.id : null,
           groupId: view.kind === 'group' ? view.id : null,
           view: view.kind === 'screens' ? 'screens' : null,
           screenId: view.kind === 'screen' ? view.id : null,
         });
-        const visible = visibleGraph(graph, showAll, screenLinks);
+        if (view.kind === 'focus') {
+          // One box zoomed in: it, everything upstream of it (up to the routes) and everything it calls.
+          const around = connected(view.id, graph.edges).nodes;
+          around.add(view.id);
+          graph = { ...graph, nodes: graph.nodes.filter((n) => around.has(n.id)), edges: graph.edges.filter((e) => around.has(e.from) && around.has(e.to)) };
+        }
+        const visible = visibleGraph(graph, showAll || view.kind === 'focus', screenLinks);
         const positions = await layout(visible.nodes, visible.edges);
         const colour = new Map(graph.groups.map((g) => [g.id, { name: g.name, color: g.color }]));
         const context = new Set(graph.contextNodeIds);
@@ -273,25 +315,28 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   // Emphasis: the selection and everything connected to it stand out; the rest fades.
   const codeEdges = laid?.mode === 'code' ? laid.edges : null;
   const lit = useMemo(() => (codeEdges && selected ? connected(selected, codeEdges) : null), [codeEdges, selected]);
-  // Groups view: the expanded screen, the groups it calls, and the groups those call in turn.
-  const groupFlow = useMemo(() => (laid?.mode === 'groups' && expanded ? flowFrom(expanded, laid.overview) : null), [laid, expanded]);
+  // Groups view: everything linked to the expanded box (for a screen, the groups it reaches).
+  const groupFlow = useMemo(() => (laid?.mode === 'groups' && expanded ? linkedTo(expanded, laid.overview) : null), [laid, expanded]);
+  /** The expanded box grows to fit (no fixed height), sits above its neighbours, and says what a second click does. */
+  const grow = useCallback(
+    <T extends Node>(n: T): T => {
+      const zoom = zoomOf(n);
+      const here = zoom && view && encode(zoom.view) === encode(view);
+      return { ...n, height: undefined, zIndex: 10, data: { ...n.data, expanded: true, hint: zoom && !here ? zoom.hint : null } };
+    },
+    [view],
+  );
   const nodes = useMemo<Node[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
       if (!groupFlow) return laid.nodes;
-      return laid.nodes.map((n): Node => {
-        if (n.id === expanded && n.type === 'screenBox') {
-          // No fixed height, so the box grows to fit its description; drawn above its neighbours.
-          return { ...n, height: undefined, zIndex: 10, data: { ...n.data, expanded: true } };
-        }
-        return { ...n, className: groupFlow.nodes.has(n.id) ? 'fm-lit' : 'fm-dim' };
-      });
+      return laid.nodes.map((n): Node => (n.id === expanded ? grow(n) : { ...n, className: groupFlow.nodes.has(n.id) ? 'fm-lit' : 'fm-dim' }));
     }
-    return laid.nodes.map((n) => ({
-      ...n,
-      data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' },
-    }));
-  }, [laid, lit, selected, groupFlow, expanded]);
+    return laid.nodes.map((n) => {
+      const flowNode = { ...n, data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' } } as CodeFlowNode;
+      return n.id === expanded ? grow(flowNode) : flowNode;
+    });
+  }, [laid, lit, selected, groupFlow, expanded, grow]);
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
@@ -323,12 +368,43 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   return (
     <div className="map-screen">
       <div className="map-toolbar">
+        {history.length > 0 && (
+          <button
+            className="secondary"
+            onClick={() => {
+              setView(history[history.length - 1]);
+              setHistory((h) => h.slice(0, -1));
+            }}
+            title="Back to the view before you zoomed in"
+          >
+            ← Back
+          </button>
+        )}
         {view && view.kind !== 'groups' && groups.length > 0 && (
-          <button className="secondary" onClick={() => setView({ kind: 'groups' })} title="Back to the Groups view">
+          <button
+            className="secondary"
+            onClick={() => {
+              setHistory([]);
+              setView({ kind: 'groups' });
+            }}
+            title="Back to the Groups view"
+          >
             ← Groups
           </button>
         )}
-        <select value={view ? encode(view) : ''} onChange={(e) => setView(decode(e.target.value))} title="What to show on the map">
+        <select
+          value={view ? encode(view) : ''}
+          onChange={(e) => {
+            setHistory([]);
+            setView(decode(e.target.value));
+          }}
+          title="What to show on the map"
+        >
+          {view?.kind === 'focus' && (
+            <option value={encode(view)}>
+              Around {laid?.mode === 'code' ? laid.graph.nodes.find((n) => n.id === view.id)?.name ?? 'one box' : 'one box'}
+            </option>
+          )}
           {groups.length > 0 && <option value="groups">Groups overview ({groups.length})</option>}
           {screens.length > 0 && <option value="screens">Screens ({screens.length}) and the routes they call</option>}
           <option value="all">Everything{routes.length ? ` (${routes.length} routes)` : ''}</option>
@@ -375,7 +451,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           </label>
         )}
         {view?.kind === 'screen' && (
-          <button className="secondary" onClick={() => setView({ kind: 'screens' })} title="Back to every screen">
+          <button
+            className="secondary"
+            onClick={() => {
+              setHistory([]);
+              setView({ kind: 'screens' });
+            }}
+            title="Back to every screen"
+          >
             ← Screens
           </button>
         )}
@@ -386,11 +469,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
               ? 'Laying out…'
               : laid.mode === 'groups'
                 ? laid.overview.screens.length
-                  ? `${formatNumber(laid.overview.screens.length)} screens · ${formatNumber(laid.overview.groups.length)} groups · click a screen to see the groups it reaches`
-                  : `${formatNumber(laid.nodes.length)} groups · click one to open it`
-                : view?.kind === 'screens'
-                  ? `${formatNumber(laid.nodes.length)} boxes · click a screen to see it end to end`
-                  : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows`}
+                  ? `${formatNumber(laid.overview.screens.length)} screens · ${formatNumber(laid.overview.groups.length)} groups · click a box to see what it connects to, again to open it`
+                  : `${formatNumber(laid.nodes.length)} groups · click a group to see what it connects to, again to open it`
+                : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows · click a box to see what it connects to, again to zoom in`}
           </span>
         )}
         <button className="secondary" onClick={() => void flow.fitView({ padding: 0.12, duration: 250 })} title="Fit the whole map in view">
@@ -419,33 +500,26 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
-          onNodeClick={(_, n) => {
-            if (n.type === 'featureGroup') {
-              setView({ kind: 'group', id: n.id });
-              return;
-            }
-            if (n.type === 'screenBox') {
-              clicked.current = n.id;
-              void request('selection.set', { nodeId: n.id });
-              // First click: grow the box to show its description and light the groups it reaches.
-              if (expanded !== n.id) {
-                setExpanded(n.id);
-                return;
+          onNodeClick={(event, n) => {
+            // The second click of a double-click: the double-click opens the code instead.
+            if (event.detail > 1) return;
+            if (n.type === 'code' && (n as CodeFlowNode).data.node.kind === 'missing') return;
+            // First click: the box shows its whole description and what it's connected to lights up.
+            if (expanded !== n.id) {
+              setExpanded(n.id);
+              if (n.type !== 'featureGroup') {
+                clicked.current = n.id;
+                void request('selection.set', { nodeId: n.id });
               }
-              // Second click: a screen opens end to end; App-wide shows in the Screens view, where its boxes are.
-              const isApp = (n as ScreenBoxFlowNode).data.screen.kind === 'app';
-              setView(isApp ? { kind: 'screens' } : { kind: 'screen', id: n.id });
               return;
             }
-            const kind = (n as CodeFlowNode).data.node.kind;
-            if (kind === 'missing') return;
-            clicked.current = n.id;
-            void request('selection.set', { nodeId: n.id });
-            // In the Screens view, a screen opens end to end: it, its components and the backend behind each call.
-            if (view?.kind === 'screens' && kind === 'screen') {
-              centreOn.current = n.id;
-              setView({ kind: 'screen', id: n.id });
-            }
+            // Second click: zoom in on it.
+            const zoom = zoomOf(n);
+            if (!zoom || !view || encode(zoom.view) === encode(view)) return;
+            setHistory((h) => [...h, view]);
+            // Centre on the box in its new view (a group's view doesn't have a box for the group).
+            if (n.type !== 'featureGroup') centreOn.current = n.id;
+            setView(zoom.view);
           }}
           onNodeDoubleClick={(_, n) => {
             if (n.type === 'code') void request('node.openInEditor', { nodeId: n.id }).catch(() => undefined);
@@ -685,7 +759,7 @@ function Legend({ frontend }: { frontend: boolean }) {
           <span className="fm-badge stale">stale</span> description out of date
         </div>
         <div>The coloured tag on a box is its feature group. In a group's view, faded boxes belong to other groups.</div>
-        <div>Click a box to inspect it. Double-click to open its code.</div>
+        <div>Click a box to inspect it and light up what it connects to; click it again to zoom in. Double-click to open its code.</div>
       </div>
     </div>
   );

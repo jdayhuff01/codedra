@@ -526,6 +526,15 @@ export class Store {
 
       // ---- screens' and components' backend calls (spec §4e step 7) ----
       if (map.frontend) this.writeFrontendCalls(projectId, map.frontend, idOf, (key) => matches.has(key), ts);
+      if (map.listens) {
+        this.db.run('DELETE FROM frontend_listens WHERE project_id = ?', [projectId]);
+        for (const l of map.listens) {
+          if (!matches.has(l.from)) continue;
+          this.db.run('INSERT INTO frontend_listens (id, project_id, from_node_id, name, file, line) VALUES (?, ?, ?, ?, ?, ?)', [
+            randomUUID(), projectId, idOf(l.from), l.name, l.file, l.line,
+          ]);
+        }
+      }
 
       // ---- cycles, back edges and flows: from everything stored, inferred edges included ----
       this.recompute(projectId, ts);
@@ -800,7 +809,11 @@ export class Store {
       })),
       findings: {
         noMatchingRoute: one("SELECT COUNT(*) AS n FROM frontend_calls WHERE project_id = ? AND match = 'none'"),
-        notCalledByApp: routeCount - one('SELECT COUNT(DISTINCT route_node_id) AS n FROM frontend_calls WHERE project_id = ? AND route_node_id IS NOT NULL'),
+        // Commands are run by the user, never called by a screen: not counted.
+        notCalledByApp:
+          routeCount -
+          one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND kind = 'route' AND http_method = 'CMD'") -
+          one('SELECT COUNT(DISTINCT route_node_id) AS n FROM frontend_calls WHERE project_id = ? AND route_node_id IS NOT NULL'),
         unusedBoxes: one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND kind IN ('component', 'ui_helper') AND frontend_reachable = 0"),
         unusedFiles,
       },
@@ -817,6 +830,8 @@ export interface ParserMapInput {
   parseErrors: readonly { path: string; error: string }[];
   /** Screens' and components' backend calls. Absent: leave them as they are. */
   frontend?: readonly FrontendCallInput[];
+  /** Messages from the extension that screens and components listen for. Absent: leave them as they are. */
+  listens?: readonly { from: string; name: string; file: string; line: number }[];
 }
 
 /** A frontend call as the linker produces it (structural copy of FrontendCall). */

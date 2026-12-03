@@ -35,6 +35,7 @@ export async function scanInto(store: Store, projectId: string, root: string, fr
     parsedPaths: map.parsed.map((f) => f.path),
     parseErrors: map.parseErrors,
     frontend: map.frontend.calls,
+    listens: map.frontend.listens,
   });
   store.deleteFiles(removedIds);
   return result;

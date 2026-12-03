@@ -66,8 +66,10 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
     bindings: dict(),
     calls: [],
     jsx: [],
+    stringTests: [],
   };
   const jsx = file.jsx!;
+  const stringTests = file.stringTests!;
   /** Indexes of the JSX elements (and route objects) being visited, innermost last. */
   const jsxStack: number[] = [];
   const usedKeys = new Map<string, number>();
@@ -288,6 +290,36 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
       case 'object':
         if (handleRouteObject(node, ctx)) return;
         break;
+      case 'switch_statement': {
+        // switch (msg.type) { case 'save': … }
+        const subject = unwrapParens(node.childForFieldName('value'));
+        const body = node.childForFieldName('body');
+        if (subject && body) {
+          for (const c of body.namedChildren) {
+            const value = c.type === 'switch_case' ? c.childForFieldName('value') : null;
+            if (value?.type !== 'string') continue;
+            stringTests.push({ owner: ctx.owner, subject: toExpr(subject), value: stringValue(value), startLine: c.startPosition.row + 1, endLine: c.endPosition.row + 1 });
+          }
+        }
+        break;
+      }
+      case 'if_statement': {
+        // if (msg.type === 'save') { … }
+        const cond = unwrapParens(node.childForFieldName('condition'));
+        const then = node.childForFieldName('consequence');
+        if (cond?.type === 'binary_expression' && then) {
+          const op = cond.childForFieldName('operator')?.text;
+          const left = cond.childForFieldName('left');
+          const right = cond.childForFieldName('right');
+          if ((op === '===' || op === '==') && left && right) {
+            const [subject, value] = right.type === 'string' ? [left, right] : left.type === 'string' ? [right, left] : [null, null];
+            if (subject && value) {
+              stringTests.push({ owner: ctx.owner, subject: toExpr(subject), value: stringValue(value), startLine: then.startPosition.row + 1, endLine: then.endPosition.row + 1 });
+            }
+          }
+        }
+        break;
+      }
       case 'throw_statement': {
         const thrown = node.namedChildren[0];
         const name = thrown ? thrownName(thrown) : null;
@@ -833,6 +865,13 @@ function calleeLabel(node: Node): string {
     return obj ? `${calleeLabel(obj)}.${prop}` : prop;
   }
   return 'call';
+}
+
+/** `(x)` → `x`, any depth. */
+function unwrapParens(node: Node | null): Node | null {
+  let n = node;
+  while (n?.type === 'parenthesized_expression') n = n.namedChildren[0] ?? null;
+  return n;
 }
 
 export function stringValue(node: Node | null): string {

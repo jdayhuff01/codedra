@@ -368,7 +368,7 @@ describe('migrations v4 and v5', () => {
     );
     old.close();
     const migrated = new Store(file);
-    expect(migrated.schemaVersion()).toBe(5);
+    expect(migrated.schemaVersion()).toBe(MIGRATIONS[MIGRATIONS.length - 1].version);
     expect(migrated.sql.get("SELECT description FROM nodes WHERE id = 'b'")).toEqual({ description: 'kept' });
     expect(migrated.sql.get("SELECT description_status, stale_reason FROM nodes WHERE id = 'c'")).toEqual({ description_status: 'done', stale_reason: null });
     expect(migrated.sql.get("SELECT from_node_id, to_node_id FROM edges WHERE id = 'e'")).toEqual({ from_node_id: 'a', to_node_id: 'b' });

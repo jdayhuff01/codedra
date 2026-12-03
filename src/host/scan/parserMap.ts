@@ -4,7 +4,8 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { FrontendApp } from '../frontend/apps';
-import { linkFrontend, type FrontendMap } from '../frontend/linker';
+import { backendFilesOf, frontendFiles, linkFrontend, type FrontendMap } from '../frontend/linker';
+import { addEntryPoints, findMessageSends, parseExtensionManifest, type ExtensionManifest } from '../messages/entryPoints';
 import { analyzeGraph, type GraphAnalysis } from '../graph/analyzer';
 import { buildFlows, type FlowStep } from '../graph/flows';
 import { assignSeq, emptyGraph, fileNodeKey, type ParserGraph } from '../graph/model';
@@ -114,15 +115,19 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   onProgress?.('resolving', parsed.length, parsed.length);
   check();
 
-  // Routes.
+  // Routes, then the other entry points: message handlers and commands (Message Entry Points plan).
   onProgress?.('routes', 0, 1);
   new RouteDetector(index, options.frameworks).detect(graph);
+  const sends = findMessageSends(index);
+  const manifest = await readExtensionManifest(root);
+  const panelFiles = new Set(apps.length ? frontendFiles(index, apps, backendFilesOf(graph)).map((f) => f.path) : []);
+  const entryPoints = addEntryPoints(graph, index, sends, manifest, panelFiles);
   onProgress?.('routes', 1, 1);
   check();
 
   // Frontend screens and their calls to the backend.
   onProgress?.('frontend', 0, 1);
-  const frontend = linkFrontend(graph, index, apps);
+  const frontend = linkFrontend(graph, index, apps, { sends: sends.sends, routes: entryPoints.messages });
   onProgress?.('frontend', 1, 1);
   check();
 
@@ -156,6 +161,15 @@ export function pruneIsolated(graph: ParserGraph, parsed: readonly ParsedFile[])
       changed = true;
     }
     if (changed) graph.edges = graph.edges.filter((e) => graph.nodes.has(e.from) && graph.nodes.has(e.to));
+  }
+}
+
+/** The workspace's package.json, if it's a VS Code extension: its commands and their titles. */
+async function readExtensionManifest(root: string): Promise<ExtensionManifest | null> {
+  try {
+    return parseExtensionManifest(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
+  } catch {
+    return null;
   }
 }
 

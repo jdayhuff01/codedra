@@ -143,7 +143,7 @@ function printFrontend(map: ParserMap, nodes: GraphNode[], routes: GraphNode[]) 
   console.log(`  calls with no matching route: ${none.length}`);
   for (const c of none) console.log(`    ${name(c.from)}: ${c.method} ${c.pattern}  (${c.evidenceFile}:${c.evidenceLine})`);
   const called = new Set(frontend.calls.map((c) => c.route).filter(Boolean));
-  const notCalled = routes.filter((r) => !called.has(r.symbolKey));
+  const notCalled = routes.filter((r) => !called.has(r.symbolKey) && r.httpMethod !== 'CMD');
   console.log(`  routes not called by the app: ${notCalled.length}`);
   for (const r of notCalled) console.log(`    ${r.name}`);
   const unusedNodes = nodes.filter((n) => (n.kind === 'component' || n.kind === 'ui_helper') && !n.frontendReachable);

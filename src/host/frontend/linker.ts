@@ -10,6 +10,7 @@ import {
   type Trigger,
 } from '../graph/model';
 import { MODULE_KEY, type CallSite, type Expr, type FunctionInfo, type JsxRecord, type ParsedFile } from '../parser/types';
+import { ENTRY_METHODS, MESSAGE_METHOD, type MessageSend } from '../messages/entryPoints';
 import type { ProjectIndex } from '../resolve/project';
 import { appKey, appOf, SUPPORTED_NAVIGATION, type FrontendApp } from './apps';
 import {
@@ -48,9 +49,19 @@ export interface FrontendCall {
   helper: string | null;
 }
 
+/** A message from the extension that a screen or component listens for (`onEvent('scan.progress', …)`). */
+export interface FrontendListen {
+  /** The screen, component or App-wide box. */
+  from: string;
+  name: string;
+  file: string;
+  line: number;
+}
+
 export interface FrontendMap {
   apps: FrontendApp[];
   calls: FrontendCall[];
+  listens: FrontendListen[];
   /** Navigation calls whose target couldn't be worked out (dropped, spec §4e step 8). */
   droppedNavigations: number;
 }
@@ -142,20 +153,73 @@ interface Registration {
   order: number;
 }
 
-export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: readonly FrontendApp[]): FrontendMap {
-  const result: FrontendMap = { apps: [...apps], calls: [], droppedNavigations: 0 };
-  if (!apps.length) return result;
+/**
+ * Messages from the extension that screens listen for. The panel's message file is the one that listens
+ * on the window (`window.addEventListener('message', …)`); a function there that boxes call with a
+ * fixed name and a callback (`onEvent('scan.progress', cb)`) is a listen helper. Sending helpers are
+ * left out, so `request('x')` is never taken for a listener.
+ */
+function findListens(
+  index: ProjectIndex,
+  files: ReadonlyMap<string, { file: ParsedFile }>,
+  boxOf: (owner: string) => string | null,
+  sendHelpers: ReadonlySet<string>,
+): FrontendListen[] {
+  const listenFiles = new Set<string>();
+  for (const { file } of files.values()) {
+    const listensOnWindow = file.calls.some(
+      (c) => c.callee.k === 'mem' && c.callee.prop === 'addEventListener' && c.callee.obj.k === 'id' && c.callee.obj.name === 'window' &&
+        c.args[0]?.k === 'str' && c.args[0].value === 'message',
+    );
+    if (listensOnWindow) listenFiles.add(file.path);
+  }
+  if (!listenFiles.size) return [];
+  const out: FrontendListen[] = [];
+  const seen = new Set<string>();
+  for (const { file } of files.values()) {
+    for (const call of file.calls) {
+      const name = call.args[0]?.k === 'str' ? call.args[0].value : null;
+      const callback = call.args[1];
+      if (!name || !callback || (callback.k !== 'fn' && callback.k !== 'id')) continue;
+      const fn = call.owner === MODULE_KEY ? null : index.fn(file.path, call.owner) ?? null;
+      const v = index.valueOf(file.path, call.callee, fn);
+      if (v.k !== 'fn' || !listenFiles.has(v.file) || sendHelpers.has(fileNodeKey(v.file, v.key))) continue;
+      const box = boxOf(fileNodeKey(file.path, call.owner));
+      if (!box) continue;
+      const k = `${box}|${name}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ from: box, name, file: file.path, line: call.line });
+    }
+  }
+  return out;
+}
 
-  // ---- which files are frontend ----
-  const backendFiles = new Set<string>();
+/** Files holding route handlers, middleware or dependencies: backend code wherever it sits. */
+export function backendFilesOf(graph: ParserGraph): Set<string> {
+  const out = new Set<string>();
   for (const e of graph.edges) {
     if (e.kind === 'handler' || e.kind === 'middleware' || e.kind === 'dependency') {
       const file = graph.nodes.get(e.to)?.filePath;
-      if (file) backendFiles.add(file);
+      if (file) out.add(file);
     }
   }
+  return out;
+}
+
+/** Messages the frontend sends to its extension, and the handler route for each name (Message Entry Points plan). */
+export interface FrontendMessages {
+  sends: readonly MessageSend[];
+  routes: ReadonlyMap<string, string>;
+}
+
+export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: readonly FrontendApp[], messages?: FrontendMessages): FrontendMap {
+  const result: FrontendMap = { apps: [...apps], calls: [], listens: [], droppedNavigations: 0 };
+  if (!apps.length) return result;
+
+  // ---- which files are frontend ----
   const files = new Map<string, { file: ParsedFile; app: FrontendApp }>();
-  for (const file of frontendFiles(index, apps, backendFiles)) files.set(file.path, { file, app: appOf(apps, file.path)! });
+  for (const file of frontendFiles(index, apps, backendFilesOf(graph))) files.set(file.path, { file, app: appOf(apps, file.path)! });
   if (!files.size) return result;
 
   const topOf = (file: string, fnKey: string): string => {
@@ -271,6 +335,31 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
     }
   }
   const rendersOf = (key: string) => [...(renders.get(key)?.keys() ?? [])];
+  // A root that shows no screen is a page of its own: a separate panel or window (the Inspector
+  // sidebar beside a VS Code extension's main panel). A root that leads to the screens stays App-wide.
+  if (roots.size > 1) {
+    // Leading to the screens: rendering one, holding a navigator, or registering routes (a router
+    // built from route objects in the component's file counts too).
+    const regOwners = new Set(registrations.map((r) => r.owner));
+    const leads = (c: string) =>
+      screens.has(c) || navigators.has(c) || regOwners.has(c) || regOwners.has(`router:${components.get(c)?.file ?? ''}`);
+    for (const root of roots) {
+      if (leads(root)) continue;
+      const seen = new Set<string>([root]);
+      const queue = [root];
+      let showsScreen = false;
+      while (queue.length && !showsScreen) {
+        for (const c of rendersOf(queue.shift()!)) {
+          if (leads(c)) showsScreen = true;
+          if (!seen.has(c)) {
+            seen.add(c);
+            queue.push(c);
+          }
+        }
+      }
+      if (!showsScreen) screens.set(root, { names: [], source: 'navigation' });
+    }
+  }
   // Components under the screens.
   const screenTree = new Set<string>();
   const stack = [...screens.keys()];
@@ -325,7 +414,9 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
   // ---- HTTP (step 5) ----
   const routes: RouteRef[] = [];
   for (const n of graph.nodes.values()) {
-    if (n.kind === 'route' && n.httpMethod && n.routePath) routes.push({ key: n.symbolKey, method: n.httpMethod.toUpperCase(), path: n.routePath });
+    if (n.kind === 'route' && n.httpMethod && n.routePath && !ENTRY_METHODS.has(n.httpMethod)) {
+      routes.push({ key: n.symbolKey, method: n.httpMethod.toUpperCase(), path: n.routePath });
+    }
   }
   const wrappers = new Map<string, Wrapper>();
   const sites: Site[] = [];
@@ -394,6 +485,23 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
       wrappers: base.wrapper ? wrappers.get(base.wrapper)!.chain : [],
     });
   }
+  // Messages to the extension: a named message is a call, matched to its handler by name.
+  for (const send of messages?.sends ?? []) {
+    if (!files.has(send.file)) continue;
+    sites.push({
+      owner: send.owner,
+      file: send.file,
+      line: send.call.line,
+      offset: send.call.offset,
+      text: send.call.text,
+      method: MESSAGE_METHOD,
+      shape: send.shape.k === 'name' ? { k: 'path', pattern: send.shape.value, written: send.shape.value } : { k: 'dynamic', written: send.shape.written },
+      wrappers: send.via,
+    });
+  }
+  /** The route a call goes to: by name for a message, by method and path for HTTP. */
+  const routeFor = (method: string, pattern: string): string | null =>
+    method === MESSAGE_METHOD ? messages?.routes.get(pattern) ?? null : matchRoute(routes, method, pattern)?.key ?? null;
   const sitesByOwner = groupBy(sites, (s) => s.owner);
 
   // ---- navigation calls (step 8) ----
@@ -470,7 +578,9 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
             continue;
           }
           const handlerName = prop.value.k === 'id' ? prop.value.name : null;
-          const tkey = handlerName ?? `${el.name}.${prop.name}`;
+          // A named handler is one action wherever it's used; inline handlers are one per element,
+          // told apart by the element's text (or the handler itself), so two buttons don't merge.
+          const tkey = handlerName ?? `${el.name}.${prop.name}${el.label ? `:${el.label}` : `@${target.slice(target.indexOf('#') + 1)}`}`;
           const existing = actionByKey.get(tkey);
           if (existing) {
             if (!existing.starts.includes(target)) existing.starts.push(target);
@@ -561,9 +671,9 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
     const fullVia = [...via, ...site.wrappers.filter((w) => !via.includes(w))];
     const helper = boxOf.get(site.owner) ?? site.owner;
     if (site.shape.k === 'path') {
-      const route = matchRoute(routes, site.method, site.shape.pattern);
+      const route = routeFor(site.method, site.shape.pattern);
       addRow(rows, box, entry, {
-        route: route?.key ?? null, external: null, method: site.method, pathWritten: site.shape.written, pattern: site.shape.pattern,
+        route, external: null, method: site.method, pathWritten: site.shape.written, pattern: site.shape.pattern,
         via: fullVia, evidenceFile: site.file, evidenceLine: site.line, match: route ? 'exact' : 'none', helper,
       });
     } else {
@@ -596,6 +706,9 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
     return out;
   }
 
+  // ---- messages the extension sends back, by the box that listens for each ----
+  if (messages?.sends.length) result.listens = findListens(index, files, (owner) => boxOf.get(owner) ?? null, new Set(messages.sends.flatMap((s) => s.via)));
+
   // ---- edges into the graph (renders, http, navigates) and unresolved URLs ----
   const newEdges: GraphEdge[] = [];
   for (const [fromTop, targets] of renders) {
@@ -613,14 +726,14 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
   for (const site of sites) {
     const from = boxOf.get(site.owner) ?? site.owner;
     if (site.shape.k === 'path') {
-      const route = matchRoute(routes, site.method, site.shape.pattern);
+      const route = routeFor(site.method, site.shape.pattern);
       if (route) {
         newEdges.push({
-          from, to: route.key, kind: 'http', order: site.offset, seq: 0, callLine: site.line, callText: site.text,
+          from, to: route, kind: 'http', order: site.offset, seq: 0, callLine: site.line, callText: site.text,
           args: [], fireAndForget: false, resolvedBy: 'parser',
         });
       }
-    } else if (site.shape.k === 'dynamic' && (boxOf.has(site.owner) || reached.has(site.owner))) {
+    } else if (site.shape.k === 'dynamic' && site.method !== MESSAGE_METHOD && (boxOf.has(site.owner) || reached.has(site.owner))) {
       // Only for code the app uses, so gap fill doesn't spend on dead code.
       graph.unresolved.push({ from, callLine: site.line, callText: site.text, reason: 'dynamic_url' });
     }

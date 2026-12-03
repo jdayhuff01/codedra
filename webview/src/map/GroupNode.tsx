@@ -6,13 +6,18 @@ import type { FeatureGroup, GroupsOverview } from '../../../src/shared/protocol'
 export const GROUP_WIDTH = 260;
 export const GROUP_HEIGHT = 96;
 
-export type GroupNodeData = { group: FeatureGroup };
+/** `expanded`: clicked once, so it shows its whole description; `hint` says what a second click does. */
+export type GroupNodeData = { group: FeatureGroup; expanded?: boolean; hint?: string | null };
 export type GroupFlowNode = Node<GroupNodeData, 'featureGroup'>;
 
 function GroupNodeView({ data }: NodeProps<GroupFlowNode>) {
   const g = data.group;
   return (
-    <div className={`fm-group group-c${g.color % GROUP_COLORS} kind-${g.kind}`} style={{ width: GROUP_WIDTH, height: GROUP_HEIGHT }} title={g.description ?? g.name}>
+    <div
+      className={`fm-group group-c${g.color % GROUP_COLORS} kind-${g.kind}${data.expanded ? ' expanded' : ''}`}
+      style={{ width: GROUP_WIDTH, ...(data.expanded ? { minHeight: GROUP_HEIGHT } : { height: GROUP_HEIGHT }) }}
+      title={data.expanded ? undefined : g.description ?? g.name}
+    >
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="fm-group-name">{g.name}</div>
       {g.description && <div className="fm-group-desc">{g.description}</div>}
@@ -20,6 +25,7 @@ function GroupNodeView({ data }: NodeProps<GroupFlowNode>) {
         {g.routeCount > 0 && `${g.routeCount} ${g.routeCount === 1 ? 'route' : 'routes'} · `}
         {g.nodeCount} {g.nodeCount === 1 ? 'function' : 'functions'}
       </div>
+      {data.expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );
@@ -36,7 +42,7 @@ export const SCREEN_BOX_WIDTH = 220;
 export const SCREEN_BOX_HEIGHT = 64;
 
 /** `expanded`: clicked once, so it shows its description; a second click opens it. */
-export type ScreenBoxData = { screen: GroupsOverview['screens'][number]; expanded?: boolean };
+export type ScreenBoxData = { screen: GroupsOverview['screens'][number]; expanded?: boolean; hint?: string | null };
 export type ScreenBoxFlowNode = Node<ScreenBoxData, 'screenBox'>;
 
 function ScreenBoxView({ data }: NodeProps<ScreenBoxFlowNode>) {
@@ -60,7 +66,7 @@ function ScreenBoxView({ data }: NodeProps<ScreenBoxFlowNode>) {
       <div className="fm-group-counts">
         {s.calls} backend {s.calls === 1 ? 'call' : 'calls'}
       </div>
-      {data.expanded && <div className="fm-screen-box-hint">Click again to {isApp ? 'see its parts' : 'open it end to end'}</div>}
+      {data.expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );

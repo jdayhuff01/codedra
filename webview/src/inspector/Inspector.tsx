@@ -128,7 +128,17 @@ export function Inspector() {
         </div>
       </header>
 
-      <Section title={n.kind === 'route' ? 'What this route does' : 'What it does'}>
+      <Section
+        title={
+          n.kind !== 'route'
+            ? 'What it does'
+            : n.httpMethod === 'MSG'
+              ? 'What this message does'
+              : n.httpMethod === 'CMD'
+                ? 'What this command does'
+                : 'What this route does'
+        }
+      >
         {n.description ? (
           <>
             <p>{n.description}</p>
@@ -475,7 +485,15 @@ function FrontendSections({ frontend, self, kind, onSelect }: { frontend: Fronte
                     ) : (
                       <span className="error">
                         {c.method} {c.path}{' '}
-                        <span className="small">{c.match === 'unresolved' ? "(URL couldn't be worked out)" : '(no matching route)'}</span>
+                        <span className="small">
+                          {c.method === 'MSG'
+                            ? c.match === 'unresolved'
+                              ? "(message name couldn't be worked out)"
+                              : '(nothing in the extension handles this message)'
+                            : c.match === 'unresolved'
+                              ? "(URL couldn't be worked out)"
+                              : '(no matching route)'}
+                        </span>
                       </span>
                     )}
                     {c.match === 'inferred' && <span className="muted small"> · inferred by the AI</span>}
@@ -512,6 +530,26 @@ function FrontendSections({ frontend, self, kind, onSelect }: { frontend: Fronte
           ))
         )}
       </Section>
+      {frontend.listens.length > 0 && (
+        <Section title={`Listens for · ${frontend.listens.length}`}>
+          <p className="muted small">Messages the extension sends here.</p>
+          <ul className="insp-list">
+            {frontend.listens.map((l) => (
+              <li key={`${l.name}|${l.componentName ?? ''}`}>
+                <span className="mono">{l.name}</span>
+                {l.componentName && <span className="muted small"> in {l.componentName}</span>}
+                {l.file && (
+                  <span className="muted small">
+                    {' '}
+                    · {l.file.split('/').pop()}
+                    {l.line ? `:${l.line}` : ''}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
       {screenLinks('Shows', frontend.shows, false)}
       {screenLinks(kind === 'component' ? 'Shown in' : 'Shown by', frontend.shownBy, false)}
       {screenLinks('Opens', frontend.opens, true)}

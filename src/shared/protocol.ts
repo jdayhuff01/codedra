@@ -130,6 +130,8 @@ export interface FrontendDetail {
   shownBy: ScreenLink[];
   opens: ScreenLink[];
   openedBy: ScreenLink[];
+  /** Messages from the extension it listens for (for a screen, including its components'). */
+  listens: { name: string; file: string | null; line: number | null; componentName: string | null }[];
 }
 
 export interface MapGraph {

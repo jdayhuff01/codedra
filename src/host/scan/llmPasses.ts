@@ -16,6 +16,7 @@ import { buildDigest } from '../llm/digest';
 import { runGapFill } from '../llm/gapFill';
 import { groupFeatures } from '../llm/grouper';
 import { reviewChanges } from '../llm/impactReview';
+import { ENTRY_METHODS } from '../messages/entryPoints';
 import type { LlmStore } from '../store/llmStore';
 import type { MapReader } from '../store/mapReader';
 import type { ProjectRow, Store } from '../store/store';
@@ -120,7 +121,10 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     model: setup.models.brief,
     brief: brief.text,
     routePaths,
-    routes: routeNodes.map((n) => ({ id: n.id, method: n.httpMethod ?? 'GET', path: n.routePath ?? '', filePath: n.filePath, line: n.startLine })),
+    // HTTP routes only: message handlers and commands are never the answer to a URL.
+    routes: routeNodes
+      .filter((n) => !ENTRY_METHODS.has(n.httpMethod ?? ''))
+      .map((n) => ({ id: n.id, method: n.httpMethod ?? 'GET', path: n.routePath ?? '', filePath: n.filePath, line: n.startLine })),
     signal,
     onProgress: (done, total) => o.onProgress('gap_fill', done, total),
   });

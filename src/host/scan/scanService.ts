@@ -151,6 +151,7 @@ export class ScanService {
         parsedPaths: map.parsed.map((f) => f.path),
         parseErrors: map.parseErrors,
         frontend: map.frontend.calls,
+        listens: map.frontend.listens,
       });
       store.deleteFiles(removedIds);
       store.updateScan(scanId, {

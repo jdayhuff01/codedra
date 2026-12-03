@@ -157,6 +157,20 @@ export interface ParsedFile {
   calls: CallSite[];
   /** JavaScript: JSX elements and route objects, in source order. */
   jsx?: JsxRecord[];
+  /** JavaScript: `case 'x':` and `if (a === 'x')` tests, for message handlers that dispatch on a name. */
+  stringTests?: StringTest[];
+}
+
+/** Code that runs only when `subject` equals `value`: one `case` of a `switch`, or the body of an `if`. */
+export interface StringTest {
+  /** Key of the function the test is in, or `<module>`. */
+  owner: string;
+  /** What is compared, e.g. `msg.type`. */
+  subject: Expr;
+  value: string;
+  /** The lines that run for this value (the case, or the `if` body). */
+  startLine: number;
+  endLine: number;
 }
 
 export const MODULE_KEY = '<module>';

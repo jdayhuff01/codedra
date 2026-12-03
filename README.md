@@ -1,0 +1,145 @@
+# FlowMap
+
+A VS Code extension that draws an interactive map of how your app works: the routes a backend answers, the functions each one runs, the databases and services they reach, and the screens in your frontend that call them. Every box carries a plain-English description, so you can stay connected to code that you, your team or an AI agent wrote.
+
+> Status: Phase 1, in development. Not yet published to the VS Code Marketplace; run it from source (see [Development](#development)).
+
+## What it does
+
+- **Maps your code with a parser, not guesses.** Tree-sitter reads your source and FlowMap works out which function calls which, which routes exist, and the full path each request takes ("flows"). This part is free and runs on every save.
+- **Describes it in plain English.** With an Anthropic API key, FlowMap writes a short brief of the app, then a description of every function, route flow, screen and component. Only new or changed code is described again, so updates are cheap.
+- **Groups it into features.** Routes and the code behind them are sorted into named feature groups ("Reviews and comments", "Sign-in and accounts").
+- **Connects the frontend to the backend.** Screens and components become boxes, with an arrow for every backend call labelled with what triggers it ("on open", "Post comment") and the route (or message handler) that answers it.
+- **Points out problems.** Calls to paths no route handles, routes no screen calls, unused frontend code, and cycles.
+- **Hands work to Claude Code.** From any box, write a change request; FlowMap packages the relevant code and flows and opens Claude Code on it.
+
+## Supported frameworks
+
+### Languages
+
+| Language | Supported |
+|---|---|
+| TypeScript, JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`) | Yes |
+| Python | Yes |
+| Other languages | Counted on the scan screen and skipped |
+
+### Backends (routes and flows)
+
+| Framework | Status |
+|---|---|
+| **Express** (Node.js) | Supported: `app.get(...)`, `Router()`, `router.route()`, mounted routers, middleware chains |
+| **FastAPI** (Python) | Supported: decorators, `APIRouter` prefixes, `Depends(...)` dependencies, middleware |
+| Koa, Fastify, NestJS, Hono, Next.js API routes | Detected and reported on the scan screen, not mapped yet |
+| Django, Flask, Starlette, Sanic, Tornado, aiohttp | Detected and reported on the scan screen, not mapped yet |
+
+### Frontends (screens, components and their backend calls)
+
+| Framework | Status |
+|---|---|
+| **React** (web) | Supported |
+| **React Native** (including Expo) | Supported |
+| **React Navigation** | Supported: screens come from `Stack.Screen`, `Tab.Screen` and other navigators |
+| **React Router** | Supported: `<Route>`, `<Routes>`, `createBrowserRouter` and nested route objects |
+| Apps with no navigation library FlowMap can read | Screens are suggested by name (`*Screen`, `*Page`) or folder (`screens/`, `pages/`) |
+| Next.js and Expo Router (screens from file names), Vue, Angular | Not yet |
+
+Backend calls are found when they use **`fetch`** or **`axios`**, directly or through your own helper functions (`api.get(...)`, `request(...)`). URLs built from template strings and base-URL constants are followed. The frontend and backend need to be in the same workspace.
+
+### VS Code extensions (messages and commands)
+
+For apps whose halves talk through messages instead of HTTP. VS Code extensions are supported:
+
+| What | How it shows on the map |
+|---|---|
+| Messages a webview panel sends to its extension (`acquireVsCodeApi().postMessage(...)`, directly or through your own helper such as `request('scan.start')`) | A backend call from the screen, labelled with its trigger, to the handler that answers it |
+| Handlers: a table keyed by message name (`{ 'scan.start': (p) => … }`), a `switch (msg.type)`, or `if (msg.type === '…')` on the extension side | An entry point with an **MSG** tag in the routes column, with its own flow |
+| Commands registered with `vscode.commands.registerCommand` | An entry point with a **CMD** tag, named by its title from `package.json` ("FlowMap: Rescan") |
+| Messages the extension sends back that a screen listens for | Listed in the Inspector under **Listens for** |
+| A separate panel or sidebar view with its own root component | A screen of its own |
+
+Messages sent but not handled, and handlers nothing sends, are reported like unmatched HTTP calls. Look-alikes are ignored: Redux and `useReducer` actions, translation keys, logging, Node and DOM events, `window.parent.postMessage`, and VS Code's built-in commands.
+
+Electron, browser extensions, Socket.IO and web workers are planned next.
+
+### Databases and outside services
+
+Calls to these show up as their own boxes at the end of a flow:
+
+| Kind | Recognised |
+|---|---|
+| ORMs and query builders | Prisma, SQLAlchemy (with the model each query works on), Sequelize, TypeORM, Knex |
+| Database clients | PostgreSQL (`pg`, `postgres`, `psycopg`, `asyncpg`), MySQL, MongoDB (`mongodb`, `mongoose`, `pymongo`, `motor`), Redis, SQLite |
+| Services | Stripe, Firebase, Supabase, AWS, OpenAI, Anthropic, Twilio, SendGrid, Resend, Nodemailer, Slack, GitHub (Octokit), Google sign-in, OAuth (Expo) |
+| Queues and messaging | Bull, BullMQ, Kafka, RabbitMQ |
+| Outbound HTTP from the backend | axios, node-fetch, got, undici, httpx, requests, aiohttp |
+
+## Using it
+
+1. Open your project in VS Code.
+2. Run **FlowMap: Open Map** (or click the FlowMap icon in the activity bar).
+3. Add an Anthropic API key when asked, or skip it to get the parser map only. Pick the models (Sonnet for the app brief, Haiku for descriptions by default).
+4. On the scan screen, check the detected frameworks and untick folders you don't want mapped, then start the scan.
+
+On the map:
+- **Groups** is the starting view: screens on the left, feature groups on the right, with arrows for the calls between them.
+- **Click a box once** to see its description and light up everything connected to it. **Click it again** to zoom in: a group opens, a screen shows end to end, a route shows its flow, and any other box shows everything connected to it. **← Back** returns. Double-click opens the code.
+- The **Inspector** in the sidebar shows the selected box: description, inputs and outputs, callers and callees, the flows it's part of, and its code.
+- Saving a file updates the map's structure straight away. **Update** describes what's new or changed; **Rescan** scans the whole workspace again.
+
+## The `.flowmap` folder
+
+FlowMap keeps a few files in your repo, meant to be committed and shared:
+
+| File | What it's for |
+|---|---|
+| `.flowmap/app-brief.md` | The app brief: what the app is for, its parts and its vocabulary. Sent as background with every description. Edit it freely; FlowMap never overwrites it. Edits apply to code described afterwards. |
+| `.flowmap/.flowmapignore` | Files and folders to leave off the map, in `.gitignore` syntax (for example test apps, scripts or generated code). Saving it updates the map. |
+| `.flowmap/handoffs/` | Change requests sent to Claude Code. Git-ignored. |
+
+The map itself is stored in VS Code's workspace storage, not in your repo.
+
+## Cost and privacy
+
+- The parser map costs nothing and never leaves your machine.
+- Descriptions use your own Anthropic API key, stored in VS Code's secret storage. Each function is described once, and again only when its code changes. Grouping is one call per scan for new routes.
+- Files that may hold secrets (`.env`, keys, certificates) are never read or sent.
+
+## Development
+
+Requirements: Node.js 20+ and VS Code 1.90+.
+
+```bash
+npm install
+npm run build        # bundle the extension and the webview into dist/
+npm test             # vitest
+npm run typecheck
+```
+
+Press **F5** in VS Code to start an Extension Development Host. `.vscode/launch.json` has configurations for the Express fixture, a sibling `music_mobile_app` folder, and this repo itself (through a workspace file, since VS Code won't open one folder in two windows).
+
+Other scripts:
+
+| Script | What it does |
+|---|---|
+| `npm run map -- <folder>` | Builds the parser map for a folder and prints it (routes, flows, screens, findings). No API calls. |
+| `npm run llm-smoke` | Checks the API connection with a few small calls (uses your API key). |
+| `npm run fetch-grammars` | Downloads the tree-sitter grammars into `grammars/`. |
+| `npm run package` | Builds a `.vsix` with `vsce`. |
+
+### Layout
+
+| Folder | Contents |
+|---|---|
+| `src/extension.ts` | Activation, commands, file watchers |
+| `src/host/indexer/` | Walks the workspace, applies ignore rules, detects frameworks |
+| `src/host/parser/` | Tree-sitter extraction for JavaScript, TypeScript and Python |
+| `src/host/resolve/` | Call resolution, route detection, databases and services |
+| `src/host/frontend/` | Screens, components and their backend calls |
+| `src/host/messages/` | Message handlers and commands as entry points |
+| `src/host/graph/` | Graph analysis (cycles, layers) and flows |
+| `src/host/llm/` | App brief, gap fill, descriptions, impact review, grouping |
+| `src/host/store/` | SQLite storage and migrations |
+| `src/host/scan/` | Full scans and incremental updates |
+| `webview/src/` | The React UI: map, Inspector and setup screens |
+| `fixtures/` | Small Express, FastAPI, React Native, React and VS Code extension apps the tests scan |
+| `test/` | Tests |

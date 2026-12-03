@@ -7,7 +7,7 @@ import type { MapNode } from '../src/shared/protocol';
 import { readSnippet } from '../src/host/source';
 import { MapReader } from '../src/host/store/mapReader';
 import { Store } from '../src/host/store/store';
-import { connected, flowFrom, isLit, layout, partitions, visibleGraph } from '../webview/src/map/graph';
+import { connected, isLit, linkedTo, layout, partitions, visibleGraph } from '../webview/src/map/graph';
 import { FIXTURES, scanInto } from './helpers';
 
 const root = path.join(FIXTURES, 'express-app');
@@ -131,20 +131,27 @@ describe('map layout', () => {
   });
 });
 
-describe('Groups view: one screen clicked', () => {
-  it('lights the groups the screen calls, then the groups those call, and nothing else', () => {
-    const flow = flowFrom('feed', {
-      screenLinks: [
-        { from: 'feed', to: 'reviews', calls: 4 },
-        { from: 'login', to: 'auth', calls: 3 },
-      ],
-      links: [
-        { from: 'reviews', to: 'shared', calls: 2 },
-        { from: 'shared', to: 'reviews', calls: 1 },
-        { from: 'auth', to: 'shared', calls: 1 },
-      ],
-    });
+describe('Groups view: one box clicked', () => {
+  const overview = {
+    screenLinks: [
+      { from: 'feed', to: 'reviews', calls: 4 },
+      { from: 'login', to: 'auth', calls: 3 },
+    ],
+    links: [
+      { from: 'reviews', to: 'shared', calls: 2 },
+      { from: 'shared', to: 'reviews', calls: 1 },
+      { from: 'auth', to: 'shared', calls: 1 },
+      { from: 'billing', to: 'payments', calls: 1 },
+    ],
+  };
+  it('a screen lights the groups it calls, then the groups those call, and nothing else', () => {
+    const flow = linkedTo('feed', overview);
     expect([...flow.nodes].sort()).toEqual(['feed', 'reviews', 'shared']);
     expect([...flow.edges].sort()).toEqual(['feed>reviews', 'reviews>shared', 'shared>reviews']);
+  });
+  it('a group lights what calls it, all the way back to the screens, and what it calls', () => {
+    const flow = linkedTo('auth', overview);
+    expect([...flow.nodes].sort()).toEqual(['auth', 'login', 'reviews', 'shared']);
+    expect([...flow.edges].sort()).toEqual(['auth>shared', 'login>auth', 'reviews>shared', 'shared>reviews']);
   });
 });

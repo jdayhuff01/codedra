@@ -143,25 +143,33 @@ export async function layoutBoxes(
 }
 
 /**
- * Groups view: the groups a screen reaches. First the ones it calls directly, then every group those
- * call, following the group-to-group arrows. Returns the boxes and the arrow ids (`from>to`) on the way.
+ * Groups view: everything linked to one box. Downstream, the groups it calls and the groups those call;
+ * upstream, the screens and groups that call it, and so on. For a screen that's the groups it reaches.
+ * Returns the boxes and the arrow ids (`from>to`) on the way.
  */
-export function flowFrom(screenId: string, g: Pick<GroupsOverview, 'links' | 'screenLinks'>): { nodes: Set<string>; edges: Set<string> } {
-  const nodes = new Set([screenId]);
+export function linkedTo(id: string, g: Pick<GroupsOverview, 'links' | 'screenLinks'>): { nodes: Set<string>; edges: Set<string> } {
+  const links = [...g.screenLinks, ...g.links];
+  const nodes = new Set([id]);
   const edges = new Set<string>();
-  const queue: string[] = [];
-  const follow = (l: { from: string; to: string }) => {
-    edges.add(`${l.from}>${l.to}`);
-    if (!nodes.has(l.to)) {
-      nodes.add(l.to);
-      queue.push(l.to);
+  const walk = (forward: boolean) => {
+    const seen = new Set([id]);
+    const queue = [id];
+    while (queue.length) {
+      const at = queue.shift()!;
+      for (const l of links) {
+        const [from, to] = forward ? [l.from, l.to] : [l.to, l.from];
+        if (from !== at) continue;
+        edges.add(`${l.from}>${l.to}`);
+        nodes.add(to);
+        if (!seen.has(to)) {
+          seen.add(to);
+          queue.push(to);
+        }
+      }
     }
   };
-  for (const l of g.screenLinks) if (l.from === screenId) follow(l);
-  while (queue.length) {
-    const id = queue.shift()!;
-    for (const l of g.links) if (l.from === id) follow(l);
-  }
+  walk(true);
+  walk(false);
   return { nodes, edges };
 }
 

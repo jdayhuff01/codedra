@@ -13,12 +13,15 @@ export type CodeNodeData = {
   group: { name: string; color: number } | null;
   /** In a group view: a box from elsewhere that the group calls, shown faded. */
   context: boolean;
+  /** Clicked once: the box grows to show its whole description, and `hint` says what a second click does. */
+  expanded?: boolean;
+  hint?: string | null;
 };
 
 export type CodeFlowNode = Node<CodeNodeData, 'code'>;
 
 function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
-  const { node, emphasis, group, context } = data;
+  const { node, emphasis, group, context, expanded } = data;
   const size = nodeSize(node);
   const badges: { text: string; title: string; cls: string }[] = [];
   if (node.sccId) badges.push({ text: '⟲', title: 'Part of a cycle: functions that call each other', cls: 'cycle' });
@@ -41,9 +44,9 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
 
   return (
     <div
-      className={`fm-node kind-${node.kind} emphasis-${emphasis}${context ? ' context' : ''}`}
-      style={{ width: size.width, height: size.height }}
-      title={node.signature ?? node.name}
+      className={`fm-node kind-${node.kind} emphasis-${emphasis}${context ? ' context' : ''}${expanded ? ' expanded' : ''}`}
+      style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}
+      title={expanded ? undefined : node.signature ?? node.name}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <div className="fm-node-head">
@@ -54,7 +57,10 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
             {KIND_TAG[node.kind]}
           </span>
         )}
-        <span className="fm-name">{node.kind === 'route' ? node.routePath : node.name}</span>
+        {/* A command shows its palette title ("FlowMap: Rescan"); its ID is in the tooltip. */}
+        <span className="fm-name" title={node.httpMethod === 'CMD' ? node.routePath ?? undefined : undefined}>
+          {node.kind === 'route' ? (node.httpMethod === 'CMD' ? node.name : node.routePath) : node.name}
+        </span>
         {badges.map((b) => (
           <span key={b.text} className={`fm-badge ${b.cls}`} title={b.title}>
             {b.text}
@@ -62,8 +68,16 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
         ))}
       </div>
       {plainBox && sub !== null && <div className="fm-node-sub mono">{sub}</div>}
-      {/* A route's description is its flow summary: too long for the box, shown in the Inspector. */}
-      {node.description && plainBox && <div className="fm-node-desc">{node.description}</div>}
+      {/* A route's description is its flow summary: too long for the box, so it shows only when expanded. */}
+      {expanded ? (
+        node.kind !== 'missing' && (
+          <div className={`fm-node-desc full${node.description ? '' : ' muted'}`}>
+            {node.description ?? (node.kind === 'db' || node.kind === 'external' ? (node.signature ?? KIND_LABEL[node.kind]) : 'Not described yet: run Update to describe it.')}
+          </div>
+        )
+      ) : (
+        node.description && plainBox && <div className="fm-node-desc">{node.description}</div>
+      )}
       <div className="fm-node-foot">
         <span className="fm-node-file">{fileLine(node)}</span>
         {node.notCalledByApp && (
@@ -77,6 +91,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
           </span>
         )}
       </div>
+      {expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
   );

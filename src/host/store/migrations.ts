@@ -430,4 +430,21 @@ export const MIGRATIONS: readonly Migration[] = [
         WHERE stale_reason = 'brief_changed' AND description IS NOT NULL;
     `,
   },
+  {
+    // Message entry points (2026-12-02): the messages from an extension that each screen or component
+    // listens for, shown in the Inspector ("Listens for"). Handlers and commands themselves are route
+    // nodes with the method MSG or CMD, so they need no schema change.
+    version: 6,
+    sql: /* sql */ `
+      CREATE TABLE frontend_listens (
+        id            TEXT PRIMARY KEY,
+        project_id    TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        from_node_id  TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+        name          TEXT NOT NULL,
+        file          TEXT,
+        line          INTEGER
+      );
+      CREATE INDEX idx_frontend_listens_from ON frontend_listens (from_node_id);
+    `,
+  },
 ];

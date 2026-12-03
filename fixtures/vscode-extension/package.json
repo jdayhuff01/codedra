@@ -1,0 +1,20 @@
+{
+  "name": "demo-extension",
+  "displayName": "Demo",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "demo.refresh", "title": "Refresh Items", "category": "Demo" },
+      { "command": "demo.reveal", "title": "Reveal Item", "category": "Demo" }
+    ],
+    "menus": {
+      "commandPalette": [{ "command": "demo.reveal", "when": "false" }]
+    }
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  }
+}
