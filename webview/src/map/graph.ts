@@ -101,15 +101,82 @@ export async function layout(nodes: readonly MapNode[], edges: readonly MapEdge[
     [...edges].filter((e) => !e.isBackEdge && e.kind !== 'navigates').sort((a, b) => a.seq - b.seq),
     undefined,
     together,
+    // A box joined only by a back edge or a screen link still counts as connected.
+    edges,
   );
 }
 
-/** Left-to-right layered layout of boxes. With partitions, each box stays in its column. */
+/** Gap between the main layout and the block of boxes with no arrows above it. */
+const APART_GAP = 140;
+
+/**
+ * Left-to-right layered layout of boxes. With partitions, each box stays in its column.
+ * Boxes with no arrows at all (a health check, migrations) aren't part of the layout: they're set
+ * apart in rows above it, starting at its left edge, so they never sit among the connected boxes.
+ * `links` decides what counts as connected (default: `edges`).
+ */
 export async function layoutBoxes(
-  boxes: readonly { id: string; width: number; height: number; partition?: number }[],
+  allBoxes: readonly { id: string; width: number; height: number; partition?: number }[],
   edges: readonly { id: string; from: string; to: string }[],
   spacing = { between: 80, within: 22 },
   oneGraph = false,
+  links: readonly { from: string; to: string }[] = edges,
+): Promise<Map<string, Positioned>> {
+  const allIds = new Set(allBoxes.map((b) => b.id));
+  const linked = new Set<string>();
+  for (const l of links) {
+    if (l.from === l.to || !allIds.has(l.from) || !allIds.has(l.to)) continue;
+    linked.add(l.from);
+    linked.add(l.to);
+  }
+  const boxes = allBoxes.filter((b) => linked.has(b.id));
+  const apart = allBoxes.filter((b) => !linked.has(b.id));
+  const positions = boxes.length ? await elkLayout(boxes, edges, spacing, oneGraph) : new Map<string, Positioned>();
+  placeApart(apart, positions, spacing.within);
+  return positions;
+}
+
+/** Rows of unconnected boxes above the main layout, from its left edge, wrapping at its width. */
+function placeApart(apart: readonly { id: string; width: number; height: number; partition?: number }[], positions: Map<string, Positioned>, gap: number): void {
+  if (!apart.length) return;
+  const placed = [...positions.values()];
+  const left = placed.length ? Math.min(...placed.map((p) => p.x)) : 0;
+  const top = placed.length ? Math.min(...placed.map((p) => p.y)) : 0;
+  const mainWidth = placed.length ? Math.max(...placed.map((p) => p.x + p.width)) - left : 0;
+  const rowWidth = Math.max(mainWidth, 900);
+  const space = Math.max(gap, 30);
+  // Kept in column order, so screens come before groups and groups before databases.
+  const ordered = [...apart].sort((a, b) => (a.partition ?? 0) - (b.partition ?? 0));
+  const rows: { boxes: typeof ordered; height: number }[] = [];
+  let x = 0;
+  for (const b of ordered) {
+    const row = rows[rows.length - 1];
+    if (!row || (x > 0 && x + b.width > rowWidth)) {
+      rows.push({ boxes: [b], height: b.height });
+      x = b.width + space;
+    } else {
+      row.boxes.push(b);
+      row.height = Math.max(row.height, b.height);
+      x += b.width + space;
+    }
+  }
+  const blockHeight = rows.reduce((h, r) => h + r.height, 0) + space * (rows.length - 1);
+  let y = placed.length ? top - APART_GAP - blockHeight : 0;
+  for (const row of rows) {
+    let rx = left;
+    for (const b of row.boxes) {
+      positions.set(b.id, { x: rx, y, width: b.width, height: b.height });
+      rx += b.width + space;
+    }
+    y += row.height + space;
+  }
+}
+
+async function elkLayout(
+  boxes: readonly { id: string; width: number; height: number; partition?: number }[],
+  edges: readonly { id: string; from: string; to: string }[],
+  spacing: { between: number; within: number },
+  oneGraph: boolean,
 ): Promise<Map<string, Positioned>> {
   const ids = new Set(boxes.map((b) => b.id));
   const partitioned = boxes.some((b) => b.partition !== undefined);

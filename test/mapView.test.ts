@@ -7,7 +7,7 @@ import type { MapNode } from '../src/shared/protocol';
 import { readSnippet } from '../src/host/source';
 import { MapReader } from '../src/host/store/mapReader';
 import { Store } from '../src/host/store/store';
-import { connected, isLit, linkedTo, layout, partitions, visibleGraph } from '../webview/src/map/graph';
+import { connected, isLit, linkedTo, layout, layoutBoxes, partitions, visibleGraph } from '../webview/src/map/graph';
 import { FIXTURES, scanInto } from './helpers';
 
 const root = path.join(FIXTURES, 'express-app');
@@ -128,6 +128,31 @@ describe('map layout', () => {
     expect(litEdges).toContain('POST / handler -> OrderService.createOrder');
     expect(litEdges).toContain('PaymentService.charge -> stripe');
     expect(litEdges).not.toContain('POST /api/orders -> requireAuth');
+  });
+});
+
+describe('boxes with no arrows', () => {
+  it('are set apart above the map, from its left edge, overlapping nothing', async () => {
+    const box = (id: string, partition: number) => ({ id, width: 260, height: 96, partition });
+    const boxes = [box('feed', 0), box('reviews', 1), box('shared', 1), box('health', 1), box('migrations', 1), box('db', 2)];
+    const links = [
+      { id: 'a', from: 'feed', to: 'reviews' },
+      { id: 'b', from: 'reviews', to: 'shared' },
+      { id: 'c', from: 'shared', to: 'db' },
+    ];
+    const at = await layoutBoxes(boxes, links, { between: 120, within: 40 }, true);
+    const main = ['feed', 'reviews', 'shared', 'db'].map((id) => at.get(id)!);
+    const top = Math.min(...main.map((p) => p.y));
+    const left = Math.min(...main.map((p) => p.x));
+    for (const id of ['health', 'migrations']) {
+      const p = at.get(id)!;
+      expect(p.y + p.height).toBeLessThan(top);
+      expect(p.x).toBeGreaterThanOrEqual(left);
+    }
+    expect(at.get('health')!.x).toBe(left);
+    // Side by side, not on top of each other.
+    const [h, m] = [at.get('health')!, at.get('migrations')!];
+    expect(h.x + h.width <= m.x || m.x + m.width <= h.x || h.y + h.height <= m.y || m.y + m.height <= h.y).toBe(true);
   });
 });
 
