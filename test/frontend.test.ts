@@ -261,7 +261,10 @@ describe('stored, read back and described', () => {
 
   it('never counts plumbing as out of date', () => {
     const outdated = reader.staleCount(project.id);
-    const boxes = store.sql.get("SELECT COUNT(*) AS n FROM nodes WHERE kind NOT IN ('db', 'external', 'ui_helper')") as { n: number };
+    // Schema tables and databases read from ORM models get descriptions too; plain database clients don't.
+    const boxes = store.sql.get(
+      "SELECT COUNT(*) AS n FROM nodes WHERE kind NOT IN ('db', 'external', 'ui_helper') OR id IN (SELECT node_id FROM db_tables) OR id IN (SELECT node_id FROM db_databases)",
+    ) as { n: number };
     expect(outdated).toBe(Number(boxes.n));
   });
 

@@ -193,6 +193,10 @@ export function activate(context: vscode.ExtensionContext): void {
       show('map', { screenId });
       ui.setSelection(screenId);
     },
+    showDatabase: (databaseId) => {
+      show('map', { databaseId });
+      ui.setSelection(databaseId);
+    },
     showMap: () => {
       show('map');
       // An already-open map centres on the selection when it hears about it again.
@@ -302,7 +306,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (IGNORED_PATH.test(uri.fsPath.split(path.sep).join('/'))) return;
       existingWs()?.updater.notify();
     };
-    const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py}'));
+    const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py,prisma}'));
     // Editing the app brief needs no watcher: the next description run reads it, and descriptions
     // already written are kept.
     // Editing .flowmap/.flowmapignore drops newly ignored files from the map and adds back the rest.

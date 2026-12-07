@@ -1,6 +1,6 @@
 // ProjectIndex: answers "what does this name refer to?" and "what kind of value is this expression?"
 // across all parsed files. Used by CallResolver (spec §4b steps 1-3) and RouteDetector (§4a).
-import type { ClassInfo, Expr, FunctionInfo, LocalBinding, ParamInfo, ParsedFile } from '../parser/types';
+import type { CallSite, ClassInfo, Expr, FunctionInfo, LocalBinding, ParamInfo, ParsedFile } from '../parser/types';
 import type { PackageValue } from './externals';
 import type { ModuleResolver } from './modules';
 
@@ -11,6 +11,8 @@ export type Def =
   | { k: 'binding'; file: string; name: string; binding: LocalBinding }
   | { k: 'fn'; file: string; key: string }
   | { k: 'class'; file: string; key: string }
+  /** A TypeScript interface or object type alias. */
+  | { k: 'shape'; file: string; name: string }
   | { k: 'module'; file: string }
   | { k: 'pkg'; pkg: string; path: string[] }
   | { k: 'global'; name: string }
@@ -24,6 +26,8 @@ export type Value =
   | { k: 'instance'; file: string; classKey: string }
   /** An object literal whose function members are nodes keyed `<key>.<member>`. */
   | { k: 'object'; file: string; key: string }
+  /** A value typed by an interface: its properties are followed through their declared types. */
+  | { k: 'shape'; file: string; name: string }
   | { k: 'module'; file: string }
   | ({ k: 'pkg' } & PackageValue)
   | { k: 'global'; name: string }
@@ -96,6 +100,7 @@ export class ProjectIndex {
     const parsed = this.files.get(file);
     const binding = parsed?.bindings[name];
     if (binding) return { k: 'binding', file, name, binding };
+    if (parsed?.shapes?.[name]) return { k: 'shape', file, name };
     const imp = this.importByLocal.get(file)?.get(name);
     if (imp) return this.importTarget(file, imp.source, imp.imported, 0);
     return { k: 'global', name };
@@ -160,6 +165,8 @@ export class ProjectIndex {
         return { k: 'fn', file: def.file, key: def.key };
       case 'class':
         return { k: 'class', file: def.file, key: def.key };
+      case 'shape':
+        return { k: 'shape', file: def.file, name: def.name };
       case 'module':
         return { k: 'module', file: def.file };
       case 'pkg':
@@ -170,8 +177,13 @@ export class ProjectIndex {
         return { k: 'unknown', why: 'missing_import' };
       case 'param': {
         const fn = this.fn(def.file, def.fnKey) ?? null;
-        if (def.param.type) return this.typeValue(def.file, def.param.type, fn, depth);
-        return { k: 'unknown', why: 'untyped' };
+        const typed = def.param.type ? this.typeValue(def.file, def.param.type, fn, depth) : null;
+        // An interface type, or no type at all: what the callers pass, when they all pass the same
+        // thing. Any other type (a class, a package type, or `str` / `number`) says what it is.
+        if (typed && typed.k !== 'shape') return typed;
+        const passed = this.paramFromCallers(def.file, def.fnKey, def.param, depth);
+        if (passed.k !== 'unknown') return passed;
+        return typed ?? { k: 'unknown', why: 'untyped' };
       }
       case 'local':
       case 'binding': {
@@ -205,6 +217,7 @@ export class ProjectIndex {
     let value = this.valueOfDef(this.defOf(file, head, fn), depth + 1);
     for (const part of rest) value = this.member(value, part, depth + 1);
     if (value.k === 'class') return { k: 'instance', file: value.file, classKey: value.key };
+    if (value.k === 'shape') return value;
     // Already an instance: the type was an alias such as `SessionDep = Annotated[AsyncSession, ...]`.
     if (value.k === 'instance' || (value.k === 'pkg' && value.instanceOf && value.path.length === 0)) return value;
     if (value.k === 'pkg') return { ...value, path: [], instanceOf: value.path[value.path.length - 1] ?? value.pkg };
@@ -285,6 +298,8 @@ export class ProjectIndex {
       }
       case 'instance':
         return this.instanceMember(value.file, value.classKey, prop, depth + 1, 0);
+      case 'shape':
+        return this.shapeMember(value.file, value.name, prop, depth + 1, 0);
       case 'object': {
         const key = `${value.key}.${prop}`;
         return this.fn(value.file, key) ? { k: 'fn', file: value.file, key } : UNKNOWN;
@@ -325,6 +340,88 @@ export class ProjectIndex {
     return UNKNOWN;
   }
 
+  /** A property of an interface-typed value: its declared type (`scans: ScanService` → a ScanService). */
+  private shapeMember(file: string, name: string, prop: string, depth: number, baseDepth: number): Value {
+    const shape = this.files.get(file)?.shapes?.[name];
+    if (!shape || baseDepth > 5) return UNKNOWN;
+    const type = shape.fields[prop];
+    if (type) return this.typeValue(file, type, null, depth);
+    if (shape.members.includes(prop)) return UNKNOWN; // a method or untyped property: no code behind it here
+    for (const base of shape.bases) {
+      const def = this.defOf(file, base, null);
+      if (def.k === 'shape') {
+        const v = this.shapeMember(def.file, def.name, prop, depth, baseDepth + 1);
+        if (v.k !== 'unknown') return v;
+      } else if (def.k === 'class') {
+        const v = this.instanceMember(def.file, def.key, prop, depth, baseDepth + 1);
+        if (v.k !== 'unknown') return v;
+      }
+    }
+    return UNKNOWN;
+  }
+
+  // ---- what callers pass ----
+
+  /** Every call in the project, by the name it calls (`createRouter`, or the method name for `x.start()`). */
+  private callsByName: Map<string, { file: string; call: CallSite; fn: FunctionInfo | null }[]> | null = null;
+  private readonly paramCache = new Map<string, Value>();
+
+  /**
+   * What a parameter is, from what the function's callers pass in that position: used when its type
+   * is an interface (or missing), so a call through it can reach the real code. Only when every
+   * caller FlowMap can find passes the same thing; otherwise it stays unknown rather than guessing.
+   */
+  private paramFromCallers(file: string, fnKey: string, param: ParamInfo, depth: number): Value {
+    const target = this.fn(file, fnKey);
+    if (!target || target.anonymous || depth > MAX_DEPTH) return UNKNOWN;
+    let index = target.params.indexOf(param);
+    if (index < 0) return UNKNOWN;
+    const cacheKey = `${file}#${fnKey}:${index}`;
+    const cached = this.paramCache.get(cacheKey);
+    if (cached) return cached;
+    if (this.inProgress.has(cacheKey)) return UNKNOWN;
+    this.inProgress.add(cacheKey);
+    // Python methods: `self` / `cls` isn't passed by the caller.
+    if (this.files.get(file)?.language === 'python' && target.classKey && ['self', 'cls'].includes(target.params[0]?.name ?? '')) index--;
+    const values: Value[] = [];
+    for (const site of this.callersOf(file, target)) {
+      const arg = index >= 0 ? site.call.args[index] ?? site.call.kwargs[param.name] : undefined;
+      values.push(arg ? this.valueOf(site.file, arg, site.fn, depth + 1) : UNKNOWN);
+    }
+    this.inProgress.delete(cacheKey);
+    const first = values[0];
+    // Only the project's own code is carried across a call. Package values are tracked loosely
+    // (anything derived from a library call counts as that library), so passing them on would
+    // turn a plain string taken from a Firebase result into "calls to Firebase".
+    const same = first && PASSABLE.has(first.k) && values.every((v) => sameValue(v, first));
+    const result = same ? first : UNKNOWN;
+    this.paramCache.set(cacheKey, result);
+    return result;
+  }
+
+  /** The calls that reach `target`: by name first (cheap), then checked by resolving the callee. */
+  private callersOf(file: string, target: FunctionInfo): { file: string; call: CallSite; fn: FunctionInfo | null }[] {
+    if (!this.callsByName) {
+      this.callsByName = new Map();
+      for (const f of this.files.values()) {
+        for (const call of f.calls) {
+          const name = call.callee.k === 'id' ? call.callee.name : call.callee.k === 'mem' ? call.callee.prop : null;
+          if (!name) continue;
+          const list = this.callsByName.get(name) ?? [];
+          list.push({ file: f.path, call, fn: call.owner === '<module>' ? null : this.fn(f.path, call.owner) ?? null });
+          this.callsByName.set(name, list);
+        }
+      }
+    }
+    const isConstructor = target.classKey !== null && /(^|\.)(constructor|__init__)$/.test(target.key);
+    const shortName = isConstructor ? target.classKey!.split('.').pop()! : target.key.replace(/~\d+$/, '').split('.').pop()!;
+    return (this.callsByName.get(shortName) ?? []).filter((site) => {
+      const callee = this.valueOf(site.file, site.call.callee, site.fn);
+      if (isConstructor) return callee.k === 'class' && callee.file === file && callee.key === target.classKey;
+      return callee.k === 'fn' && callee.file === file && callee.key === target.key;
+    });
+  }
+
   private enclosingClass(file: string, fn: FunctionInfo | null): string | null {
     for (let scope = fn; scope; scope = scope.parentKey ? this.fn(file, scope.parentKey) ?? null : null) {
       if (scope.classKey) return scope.classKey;
@@ -338,9 +435,20 @@ function pySubpath(_source: string): string[] {
   return [];
 }
 
-/** `Promise<X>` → X, `Awaitable[X]`/`AsyncIterator[X]`/`Generator[X, ...]` → X. */
+/** Values a parameter can take from its callers: things defined in the project. */
+const PASSABLE: ReadonlySet<Value['k']> = new Set(['fn', 'class', 'instance', 'object', 'shape', 'module']);
+
+/** Two values that are the same thing (for "every caller passes the same"). */
+function sameValue(a: Value, b: Value): boolean {
+  if (a.k !== b.k) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** `Promise<X>` → X, `Awaitable[X]`/`AsyncIterator[X]`/`Generator[X, ...]` → X, `X | null` → X. */
 function unwrapReturnType(type: string): string | null {
-  const t = type.trim();
+  const parts = type.split('|').map((p) => p.trim()).filter((p) => p && !['null', 'undefined', 'None', 'void'].includes(p));
+  if (parts.length !== 1) return null;
+  const t = parts[0];
   const generic = /^(?:Promise|Awaitable|AsyncIterator|AsyncGenerator|Iterator|Generator|Coroutine)\s*[<[]\s*([\w.]+)/.exec(t);
   if (generic) return generic[1];
   return /^[\w.]+$/.test(t) ? t : null;

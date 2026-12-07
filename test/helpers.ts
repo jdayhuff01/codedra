@@ -32,10 +32,11 @@ export async function scanInto(store: Store, projectId: string, root: string, fr
     graph: map.graph,
     sccOf: map.analysis.sccOf,
     flows: map.flows,
-    parsedPaths: map.parsed.map((f) => f.path),
+    parsedPaths: [...map.parsed.map((f) => f.path), ...map.schemaFiles],
     parseErrors: map.parseErrors,
     frontend: map.frontend.calls,
     listens: map.frontend.listens,
+    schema: map.schema,
   });
   store.deleteFiles(removedIds);
   return result;

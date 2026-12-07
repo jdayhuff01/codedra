@@ -182,13 +182,24 @@ export function extractPython(root: Node, path: string): ParsedFile {
     const name = node.childForFieldName('name')?.text ?? 'Class';
     const key = uniqueKey(join(ctx.scope, name));
     const supers = node.childForFieldName('superclasses');
+    const baseNodes = (supers?.namedChildren ?? []).filter((c) => c.type === 'identifier' || c.type === 'attribute');
+    const keywords = dict<Expr>();
+    for (const c of supers?.namedChildren ?? []) {
+      if (c.type !== 'keyword_argument') continue;
+      const kw = c.childForFieldName('name')?.text;
+      if (kw) keywords[kw] = toExpr(c.childForFieldName('value'));
+    }
     const cls: ClassInfo = {
       key,
       name,
-      bases: (supers?.namedChildren ?? []).filter((c) => c.type === 'identifier' || c.type === 'attribute').map((c) => c.text.split('.').pop() ?? c.text),
+      bases: baseNodes.map((c) => c.text.split('.').pop() ?? c.text),
       methods: dict(),
       fields: dict(),
       line: node.startPosition.row + 1,
+      endLine: node.endPosition.row + 1,
+      baseExprs: baseNodes.map(toExpr),
+      keywords,
+      attrs: [],
     };
     file.classes.push(cls);
     const body = node.childForFieldName('body');
@@ -200,6 +211,9 @@ export function extractPython(root: Node, path: string): ParsedFile {
     const right = node.childForFieldName('right');
     const type = node.childForFieldName('type');
     const line = node.startPosition.row + 1;
+    if (left?.type === 'identifier' && ctx.classBody) {
+      ctx.classBody.attrs?.push({ name: left.text, annotation: type?.text ?? null, value: right ? toExpr(right) : null, line });
+    }
     if (left?.type === 'identifier' && right?.type === 'subscript') {
       // Type alias: `SessionDep = Annotated[AsyncSession, Depends(get_db)]`. The type is the first
       // argument; the calls inside (the Depends) are kept so routes using the alias get the dependency.

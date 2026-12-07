@@ -67,9 +67,11 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
     calls: [],
     jsx: [],
     stringTests: [],
+    shapes: dict(),
   };
   const jsx = file.jsx!;
   const stringTests = file.stringTests!;
+  const shapes = file.shapes!;
   /** Indexes of the JSX elements (and route objects) being visited, innermost last. */
   const jsxStack: number[] = [];
   const usedKeys = new Map<string, number>();
@@ -290,6 +292,10 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
       case 'object':
         if (handleRouteObject(node, ctx)) return;
         break;
+      case 'interface_declaration':
+      case 'type_alias_declaration':
+        handleShape(node);
+        return;
       case 'switch_statement': {
         // switch (msg.type) { case 'save': … }
         const subject = unwrapParens(node.childForFieldName('value'));
@@ -330,6 +336,27 @@ export function extractJs(root: Node, path: string, language: 'javascript' | 'ty
         if (SKIPPED_DECLARATIONS.has(node.type)) return;
     }
     for (const child of node.namedChildren) visit(child, ctx);
+  };
+
+  /** `interface X { a: T; m(): R }` or `type X = { … }`: property types, so calls through them can be followed. */
+  const handleShape = (node: Node) => {
+    const name = node.childForFieldName('name')?.text;
+    const body = node.childForFieldName(node.type === 'interface_declaration' ? 'body' : 'value');
+    if (!name || !body || (body.type !== 'interface_body' && body.type !== 'object_type')) return;
+    const fields = dict<string | null>();
+    const members: string[] = [];
+    for (const m of body.namedChildren) {
+      if (m.type !== 'property_signature' && m.type !== 'method_signature') continue;
+      const prop = stringValue(m.childForFieldName('name'));
+      if (!prop) continue;
+      members.push(prop);
+      if (m.type === 'property_signature') {
+        const type = m.childForFieldName('type');
+        fields[prop] = type ? simpleType(type) : null;
+      }
+    }
+    const bases = (node.namedChildren.find((c) => c.type === 'extends_type_clause')?.namedChildren ?? []).map((t) => t.text.replace(/<.*$/s, ''));
+    shapes[name] = { fields, members, bases, line: node.startPosition.row + 1 };
   };
 
   const handleImport = (node: Node) => {

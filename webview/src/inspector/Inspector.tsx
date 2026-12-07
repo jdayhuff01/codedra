@@ -1,9 +1,22 @@
 // Screen 6: the Inspector (sidebar). Shows the selected box or route: what it is, its inputs and
 // outputs, who calls it and what it calls, the flows it's part of, and its code.
 import { useEffect, useState } from 'react';
-import type { FlowInfo, FrontendCallView, FrontendDetail, NodeDetail, NodeLink, ScreenLink, SourceSnippet } from '../../../src/shared/protocol';
+import type {
+  DatabaseDetail,
+  FlowInfo,
+  FrontendCallView,
+  FrontendDetail,
+  NodeDetail,
+  NodeLink,
+  SchemaColumnView,
+  ScreenLink,
+  SourceSnippet,
+  TableDetail,
+  TableUse,
+} from '../../../src/shared/protocol';
 import { GROUP_COLORS } from '../map/GroupNode';
 import { KIND_LABEL } from '../map/kinds';
+import { columnTitle } from '../map/TableNode';
 import { onEvent, request } from '../rpc';
 
 export function Inspector() {
@@ -71,11 +84,15 @@ export function Inspector() {
   const hasCode = Boolean(n.filePath) && n.kind !== 'route';
   /** A screen, component or App-wide: shown by what the user does, not by function calls. */
   const isBox = n.kind === 'screen' || n.kind === 'component' || n.kind === 'app';
+  /** A table or database read from the models (Database Schema plan). */
+  const table = detail.table ?? null;
+  const database = detail.database ?? null;
+  const schemaId = database ? n.id : table?.database?.id ?? null;
 
   return (
     <div className="inspector">
       <header className="insp-header">
-        <div className="insp-kind">{KIND_LABEL[n.kind]}</div>
+        <div className="insp-kind">{table ? 'Table' : database ? 'Database' : KIND_LABEL[n.kind]}</div>
         <h2 className="insp-title">
           {n.kind === 'route' ? (
             <>
@@ -107,6 +124,9 @@ export function Inspector() {
           {n.unused && <span className="tag stale">unused: no screen shows it</span>}
           {n.kind === 'component' && (n.usedOnScreens ?? 0) > 1 && <span className="tag">used on {n.usedOnScreens} screens</span>}
           {n.notCalledByApp && <span className="tag">not called by the app</span>}
+          {table && <span className="tag mono">{table.tableName}</span>}
+          {table && table.uses.length === 0 && <span className="tag stale">unused: no code on the map reads or writes it</span>}
+          {(table || database) && <span className="tag">schema from code ({orm(table?.orm ?? database!.orm)})</span>}
         </div>
         <div className="insp-actions">
           {n.kind === 'route' ? (
@@ -115,6 +135,17 @@ export function Inspector() {
             <button onClick={() => void request('map.showScreen', { screenId: n.id })} title="The screen, its components, the routes it calls and the backend behind them">
               See end to end
             </button>
+          ) : schemaId ? (
+            <>
+              <button onClick={() => void request('map.showDatabase', { databaseId: schemaId })} title="Every table in this database and how they link">
+                Show schema
+              </button>
+              {table && (
+                <button className="secondary" onClick={openMap}>
+                  Show on map
+                </button>
+              )}
+            </>
           ) : (
             <button className="secondary" onClick={openMap}>
               Show on map
@@ -130,13 +161,17 @@ export function Inspector() {
 
       <Section
         title={
-          n.kind !== 'route'
-            ? 'What it does'
-            : n.httpMethod === 'MSG'
-              ? 'What this message does'
-              : n.httpMethod === 'CMD'
-                ? 'What this command does'
-                : 'What this route does'
+          table
+            ? 'What it holds'
+            : database
+              ? 'What it stores'
+              : n.kind !== 'route'
+                ? 'What it does'
+                : n.httpMethod === 'MSG'
+                  ? 'What this message does'
+                  : n.httpMethod === 'CMD'
+                    ? 'What this command does'
+                    : 'What this route does'
         }
       >
         {n.description ? (
@@ -171,6 +206,9 @@ export function Inspector() {
           isBox={isBox}
         />
       )}
+
+      {table && <TableSections table={table} onSelect={select} />}
+      {database && <DatabaseSections database={database} onSelect={select} />}
 
       {detail.frontend && <FrontendSections frontend={detail.frontend} self={n.id} kind={n.kind} onSelect={select} />}
 
@@ -276,8 +314,8 @@ export function Inspector() {
         </Section>
       )}
 
-      {!isBox && <Links title="Called by" links={detail.callers} onSelect={select} empty="Nothing on the map calls this." />}
-      {n.kind !== 'route' && !isBox && <Links title="Calls" links={detail.callees} onSelect={select} empty="Calls nothing on the map." />}
+      {!isBox && !table && !database && <Links title="Called by" links={detail.callers} onSelect={select} empty="Nothing on the map calls this." />}
+      {n.kind !== 'route' && !isBox && !table && !database && <Links title="Calls" links={detail.callees} onSelect={select} empty="Calls nothing on the map." />}
 
       {detail.flows.length > 0 && n.kind !== 'route' && (
         <Section title={`Part of ${detail.flows.length} ${detail.flows.length === 1 ? 'flow' : 'flows'}`}>
@@ -554,6 +592,206 @@ function FrontendSections({ frontend, self, kind, onSelect }: { frontend: Fronte
       {screenLinks(kind === 'component' ? 'Shown in' : 'Shown by', frontend.shownBy, false)}
       {screenLinks('Opens', frontend.opens, true)}
       {screenLinks('Opened from', frontend.openedBy, true)}
+    </>
+  );
+}
+
+const orm = (name: string) => (name === 'prisma' ? 'Prisma' : name === 'sqlalchemy' ? 'SQLAlchemy' : name);
+
+/** A table read from the models: its columns, rules, relations, and the code that reads and writes it. */
+function TableSections({ table, onSelect }: { table: TableDetail; onSelect: (id: string) => void }) {
+  const reads = table.uses.filter((u) => u.access === 'read');
+  const writes = table.uses.filter((u) => u.access === 'write');
+  const other = table.uses.filter((u) => u.access !== 'read' && u.access !== 'write');
+  const useList = (title: string, uses: TableUse[]) =>
+    uses.length > 0 && (
+      <div className="insp-trigger">
+        <div className="insp-trigger-label">{title}</div>
+        <ul className="insp-list">
+          {uses.map((u, i) => (
+            <li key={`${u.nodeId}-${i}`}>
+              <button className="link" onClick={() => onSelect(u.nodeId)}>
+                {u.name}
+              </button>
+              <span className="muted small">
+                {' '}
+                {KIND_LABEL[u.kind].toLowerCase()}
+                {u.callLine ? ` · line ${u.callLine}` : ''}
+              </span>
+              {u.routes.length > 0 && (
+                <div className="muted small">
+                  in{' '}
+                  {u.routes.map((r, j) => (
+                    <span key={r.id}>
+                      {j > 0 && ', '}
+                      <button className="link" onClick={() => void request('map.showRoute', { routeId: r.id })}>
+                        {r.name}
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  return (
+    <>
+      <Section title={`Columns · ${table.columns.length}`}>
+        <p className="muted small">
+          Read from the {orm(table.orm)} model{table.database ? ' in ' : ''}
+          {table.database && (
+            <button className="link" onClick={() => void request('map.showDatabase', { databaseId: table.database!.id })}>
+              {table.database.name}
+            </button>
+          )}
+          , not from the live database.
+        </p>
+        <table className="insp-params insp-columns">
+          <tbody>
+            {table.columns.map((c) => (
+              <tr key={c.name} title={columnTitle(c)}>
+                <td className="insp-column-key">{c.primaryKey ? '🔑' : c.foreignKey ? '↗' : ''}</td>
+                <td className="mono">
+                  {c.name}
+                  {c.attr && <div className="muted small">{c.attr} in the code</div>}
+                </td>
+                <td>
+                  {c.type && <div className="mono small">{c.type}</div>}
+                  <div className="muted small">{columnNotes(c)}</div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {table.constraints.length > 0 && (
+          <>
+            <p className="muted small">Rules across columns</p>
+            <ul className="insp-list">
+              {table.constraints.map((c) => (
+                <li key={c} className="mono small">
+                  {c}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Section>
+
+      {table.relations.length > 0 && (
+        <Section title={`Relations · ${table.relations.length}`}>
+          <ul className="insp-list">
+            {table.relations.map((r) => (
+              <li key={r.name}>
+                <span className="mono">{r.name}</span>
+                <span className="muted small"> → {r.cardinality === 'many' ? 'many ' : r.cardinality === 'one' ? 'one ' : ''}</span>
+                {r.targetId ? (
+                  <button className="link" onClick={() => onSelect(r.targetId!)}>
+                    {r.targetName}
+                  </button>
+                ) : (
+                  <span title="FlowMap couldn't find this model in the code">{r.targetName} ?</span>
+                )}
+                {r.through && <span className="muted small"> · through {r.through}</span>}
+                {r.custom && <div className="notice small">Linked in code, with no foreign key in the database: nothing stops rows pointing at something that's gone.</div>}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      {table.referencedBy.length > 0 && (
+        <Section title={`Pointed at by · ${table.referencedBy.length}`}>
+          <ul className="insp-list">
+            {table.referencedBy.map((r) => (
+              <li key={`${r.id}.${r.column}`}>
+                <button className="link" onClick={() => onSelect(r.id)}>
+                  {r.name}
+                </button>
+                <span className="muted small mono"> .{r.column}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+
+      <Section title={`Used by · ${new Set(table.uses.map((u) => u.nodeId)).size}`}>
+        {table.uses.length === 0 ? (
+          <p className="muted">No code on the map reads or writes this table.</p>
+        ) : (
+          <>
+            {useList(`Writes · ${writes.length}`, writes)}
+            {useList(`Reads · ${reads.length}`, reads)}
+            {useList(`Other · ${other.length}`, other)}
+          </>
+        )}
+      </Section>
+    </>
+  );
+}
+
+function columnNotes(c: SchemaColumnView): string {
+  const notes = [];
+  if (c.primaryKey) notes.push('primary key');
+  if (c.foreignKey) {
+    notes.push(`→ ${c.foreignKey.table}${c.foreignKey.column ? `.${c.foreignKey.column}` : ''}${c.foreignKey.onDelete ? ` (on delete ${c.foreignKey.onDelete.toLowerCase()})` : ''}`);
+  }
+  if (!c.primaryKey) notes.push(c.nullable ? 'optional' : 'required');
+  if (c.unique && !c.primaryKey) notes.push('unique');
+  if (c.indexed) notes.push('indexed');
+  if (c.default) notes.push(`default ${c.default}`);
+  if (c.from) notes.push(`from ${c.from}`);
+  return notes.join(' · ');
+}
+
+/** A database read from the models: its tables, the groups that use it, and where it was read from. */
+function DatabaseSections({ database, onSelect }: { database: DatabaseDetail; onSelect: (id: string) => void }) {
+  return (
+    <>
+      <Section title={`Tables · ${database.tables.length}`}>
+        <ul className="insp-list">
+          {database.tables.map((t) => (
+            <li key={t.id}>
+              <button className="link" onClick={() => onSelect(t.id)}>
+                {t.name}
+              </button>
+              <span className="muted small mono"> {t.tableName}</span>
+              <span className="muted small">
+                {' '}
+                · {t.columns} {t.columns === 1 ? 'column' : 'columns'}
+                {t.unused ? ' · unused' : ''}
+              </span>
+              {t.description && <div className="muted small">{t.description}</div>}
+            </li>
+          ))}
+        </ul>
+      </Section>
+      {database.groups.length > 0 && (
+        <Section title={`Used by · ${database.groups.length} ${database.groups.length === 1 ? 'group' : 'groups'}`}>
+          <ul className="insp-list">
+            {database.groups.map((g) => (
+              <li key={g.id}>
+                {g.name}
+                <span className="muted small">
+                  {' '}
+                  · reads {g.reads} · writes {g.writes}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      <Section title="Read from">
+        <p className="muted small">The {orm(database.orm)} models in these files. FlowMap never connects to the database.</p>
+        <ul className="insp-list">
+          {database.files.map((f) => (
+            <li key={f} className="mono small">
+              {f}
+            </li>
+          ))}
+        </ul>
+      </Section>
     </>
   );
 }

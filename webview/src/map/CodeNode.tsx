@@ -24,9 +24,11 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   const { node, emphasis, group, context, expanded } = data;
   const size = nodeSize(node);
   const badges: { text: string; title: string; cls: string }[] = [];
+  /** Tables and databases read from the models are described by the AI; other database boxes aren't. */
+  const fromSchema = Boolean(node.table || node.database);
   if (node.sccId) badges.push({ text: '⟲', title: 'Part of a cycle: functions that call each other', cls: 'cycle' });
   if (node.descriptionStatus === 'stale') badges.push({ text: 'stale', title: 'Changed since it was described. Click Update to describe it again.', cls: 'stale' });
-  else if (node.descriptionStatus !== 'done' && node.kind !== 'db' && node.kind !== 'external') {
+  else if (node.descriptionStatus !== 'done' && ((node.kind !== 'db' && node.kind !== 'external') || fromSchema)) {
     badges.push({ text: 'new', title: 'Not described yet. Click Update to describe it.', cls: 'stale' });
   }
   if (node.routePathResolved === false) badges.push({ text: '{?}', title: "Part of this path couldn't be worked out from the code", cls: 'unresolved' });
@@ -35,6 +37,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   }
   if (node.source === 'llm_inferred') badges.push({ text: 'inferred', title: 'Found by the AI, checked against the code', cls: 'inferred' });
   if (node.unused) badges.push({ text: 'unused', title: 'No screen shows or uses this', cls: 'unused' });
+  if (node.table?.unused) badges.push({ text: 'unused', title: 'No code on the map reads or writes this table', cls: 'unused' });
   if (node.suggested) badges.push({ text: 'suggested', title: "Picked as a screen by its name or folder: FlowMap couldn't read this app's navigation", cls: 'inferred' });
   if (node.kind === 'component' && (node.usedOnScreens ?? 0) > 1) {
     badges.push({ text: `${node.usedOnScreens} screens`, title: `Shown on ${node.usedOnScreens} screens`, cls: 'shared' });
@@ -72,7 +75,10 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
       {expanded ? (
         node.kind !== 'missing' && (
           <div className={`fm-node-desc full${node.description ? '' : ' muted'}`}>
-            {node.description ?? (node.kind === 'db' || node.kind === 'external' ? (node.signature ?? KIND_LABEL[node.kind]) : 'Not described yet: run Update to describe it.')}
+            {node.description ??
+              ((node.kind === 'db' || node.kind === 'external') && !fromSchema
+                ? (node.signature ?? KIND_LABEL[node.kind])
+                : 'Not described yet: run Update to describe it.')}
           </div>
         )
       ) : (

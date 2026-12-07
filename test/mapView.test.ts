@@ -154,4 +154,13 @@ describe('Groups view: one box clicked', () => {
     expect([...flow.nodes].sort()).toEqual(['auth', 'login', 'reviews', 'shared']);
     expect([...flow.edges].sort()).toEqual(['auth>shared', 'login>auth', 'reviews>shared', 'shared>reviews']);
   });
+  it('a database lights the groups that read or write it and the screens behind them', () => {
+    const withDb = { ...overview, databaseLinks: [{ from: 'auth', to: 'db', reads: 2, writes: 1, calls: 3 }, { from: 'billing', to: 'db', reads: 1, writes: 0, calls: 1 }] };
+    const flow = linkedTo('db', withDb);
+    expect([...flow.nodes].sort()).toEqual(['auth', 'billing', 'db', 'login']);
+    expect([...flow.edges].sort()).toEqual(['auth>db', 'billing>db', 'login>auth']);
+    // A screen reaches the database through the groups it calls.
+    expect(linkedTo('login', withDb).nodes.has('db')).toBe(true);
+    expect(linkedTo('feed', withDb).nodes.has('db')).toBe(false);
+  });
 });

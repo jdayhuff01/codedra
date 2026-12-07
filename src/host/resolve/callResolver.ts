@@ -3,7 +3,7 @@
 import type { CallSite, Expr, FunctionInfo, ParsedFile } from '../parser/types';
 import { MODULE_KEY } from '../parser/types';
 import { fileNodeKey, type GraphEdge, type GraphNode, type ParserGraph, type ResolvedBy } from '../graph/model';
-import { classifyGlobalCall, classifyPackageCall, sqlalchemyStatementModel } from './externals';
+import { classifyGlobalCall, classifyPackageCall, sqlalchemySelectModels, sqlalchemyStatementModel } from './externals';
 import type { ProjectIndex, Value } from './project';
 
 /** Asks VS Code where a call goes (spec §4b step 5). Paths are relative to the workspace root. */
@@ -23,7 +23,15 @@ const COMMON_METHOD_NAMES = new Set([
 ]);
 
 type Resolution =
-  | { k: 'node'; target: string; by: ResolvedBy; fireAndForget: boolean }
+  | {
+      k: 'node';
+      target: string;
+      by: ResolvedBy;
+      fireAndForget: boolean;
+      access?: 'read' | 'write';
+      /** Other tables the same query reads (joins, other selected columns): one read edge each. */
+      alsoReads?: string[];
+    }
   | { k: 'unresolved'; reason: 'unknown_import' | 'unknown_receiver_type' }
   | { k: 'ignore' };
 
@@ -46,7 +54,13 @@ export class CallResolver {
         this.addCallbackEdges(file, call, from, graph.edges);
         const res = this.resolve(file, call, fn, graph);
         if (res.k === 'node') {
-          graph.edges.push(this.edge(from, res.target, call, res.by, res.fireAndForget));
+          const edge = this.edge(from, res.target, call, res.by, res.fireAndForget);
+          if (res.access) edge.access = res.access;
+          graph.edges.push(edge);
+          for (const key of res.alsoReads ?? []) {
+            if (!graph.nodes.has(key)) graph.nodes.set(key, externalNode(key, 'db', key.slice(key.lastIndexOf('.') + 1)));
+            graph.edges.push({ ...this.edge(from, key, call, 'parser', res.fireAndForget), access: 'read' });
+          }
         } else if (res.k === 'unresolved') {
           graph.unresolved.push({
             from,
@@ -115,7 +129,15 @@ export class CallResolver {
       case 'pkg': {
         const classified = classifyPackageCall(value, call.args, (args) => this.sqlModel(file, args, fn));
         if (!classified) return { k: 'ignore' };
-        return this.externalNode(graph, classified, file, call);
+        const res = this.externalNode(graph, classified, file, call);
+        // A select that joins or selects from other models reads those tables too.
+        if (res.k === 'node' && classified.key.startsWith('db:sqlalchemy.') && classified.access === 'read') {
+          const also = sqlalchemySelectModels(call.args)
+            .filter((name) => name !== classified.name && this.index.valueOf(file.path, { k: 'id', name }, fn).k === 'class')
+            .map((name) => `db:sqlalchemy.${name}`);
+          if (also.length) res.alsoReads = also;
+        }
+        return res;
       }
       case 'global': {
         const classified = classifyGlobalCall(value.name);
@@ -139,7 +161,7 @@ export class CallResolver {
     // (queue.process(fn), emitter.on(fn)): that registers a handler rather than dropping a result.
     const registersCallback = call.args.some((a) => a.k === 'fn' || a.k === 'other' && a.text === 'function');
     const floating = file.language !== 'python' && call.discarded && !call.awaited && !registersCallback;
-    return { k: 'node', target: classified.key, by: 'parser', fireAndForget: floating };
+    return { k: 'node', target: classified.key, by: 'parser', fireAndForget: floating, ...(classified.access ? { access: classified.access } : {}) };
   }
 
   /** Step 4: a method call on a receiver of unknown type, where exactly one project method has that name. */

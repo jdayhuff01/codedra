@@ -778,6 +778,67 @@ table.routes td.method {
 .fm-screen-box.expanded .fm-screen-box-name { white-space: normal; }
 .fm-screen-box-desc { font-size: 12px; line-height: 1.4; }
 
+/* Groups view: a database on the right (Database Schema plan) */
+.fm-db-box {
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--vscode-panel-border, #444);
+  border-left: 4px solid var(--fm-db);
+  border-radius: 12px;
+  background: var(--fm-node-bg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.fm-db-box:hover { border-color: var(--vscode-focusBorder); }
+.fm-db-box.expanded {
+  justify-content: flex-start;
+  gap: 6px;
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+}
+.fm-db-box-tables {
+  font-size: 11px;
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fm-edge.kind-db-link .react-flow__edge-path { stroke: var(--fm-db); opacity: 0.75; }
+.fm-edge.kind-db-link.lit .react-flow__edge-path { opacity: 1; stroke-width: 2.5; }
+
+/* Schema view: a table lists its columns */
+.fm-table { display: flex; flex-direction: column; }
+.fm-columns {
+  list-style: none;
+  margin: 4px 0 2px;
+  padding: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.fm-column {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  height: 19px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.fm-column.inherited { opacity: 0.7; }
+.fm-column.more { font-style: italic; }
+.fm-column-key { width: 14px; flex: none; text-align: center; font-size: 10px; }
+.fm-column-name { flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+.fm-column-type { opacity: 0.7; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.fm-column-marks { margin-left: auto; flex: none; font-size: 10.5px; opacity: 0.7; }
+.fm-edge.kind-references .react-flow__edge-path { stroke: var(--fm-db); }
+.fm-edge.custom .react-flow__edge-path { stroke-dasharray: 6 4; }
+.fm-edge.access-write .react-flow__edge-text { font-weight: 600; }
+.legend-line.references { stroke: var(--fm-db); }
+.legend-line.custom { stroke: var(--fm-db); stroke-dasharray: 6 4; }
+.insp-columns td.insp-column-key { width: 18px; text-align: center; font-size: 11px; }
+
 /* Any box clicked once: grows to show its whole description, above its neighbours; a second click zooms in */
 .fm-click-hint { font-size: 11px; color: var(--vscode-textLink-foreground); margin-top: 4px; }
 .fm-node.expanded,

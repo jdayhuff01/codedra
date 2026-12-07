@@ -16,6 +16,8 @@ import { CallResolver, type DefinitionLookup } from '../resolve/callResolver';
 import { ModuleResolver, parseTsPaths, type TsPathConfig } from '../resolve/modules';
 import { ProjectIndex } from '../resolve/project';
 import { RouteDetector } from '../resolve/routes';
+import { emptySchema, type DbSchema } from '../schema/model';
+import { addSchemaNodes, buildSchema } from '../schema/schema';
 
 export type ParserStage = 'parsing' | 'resolving' | 'routes' | 'frontend' | 'analyzing';
 
@@ -48,6 +50,10 @@ export interface ParserMap {
   resolvedByDefinitionProvider: number;
   /** Screens' and components' backend calls (spec §4e step 7). */
   frontend: FrontendMap;
+  /** The database schema read from ORM models and `.prisma` files (Database Schema plan). */
+  schema: DbSchema;
+  /** Schema files read without tree-sitter (`.prisma`). Count as parsed. */
+  schemaFiles: string[];
 }
 
 export class ScanCancelledError extends Error {
@@ -57,14 +63,23 @@ export class ScanCancelledError extends Error {
 }
 
 export async function buildParserMap(options: ParserMapOptions): Promise<ParserMap> {
-  const { root, files, parsers, signal, onProgress } = options;
+  const { root, parsers, signal, onProgress } = options;
   const check = () => {
     if (signal?.aborted) throw new ScanCancelledError();
   };
 
-  // Parse.
+  // Parse. Prisma schema files are read as text; everything else goes through tree-sitter.
   const parsed: ParsedFile[] = [];
   const parseErrors: ParserMap['parseErrors'] = [];
+  const prismaFiles: { path: string; text: string }[] = [];
+  for (const rel of options.files.filter(isPrismaFile)) {
+    try {
+      prismaFiles.push({ path: rel, text: await fs.readFile(path.join(root, rel), 'utf8') });
+    } catch (err) {
+      parseErrors.push({ path: rel, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  const files = options.files.filter((f) => !isPrismaFile(f));
   const { cache, hashes } = options;
   if (cache) {
     const wanted = new Set(files);
@@ -115,6 +130,17 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   onProgress?.('resolving', parsed.length, parsed.length);
   check();
 
+  // Database schema: tables, columns and relations from the ORM models. The per-model boxes the
+  // resolver just made become table boxes.
+  let schema = emptySchema();
+  try {
+    schema = buildSchema(index, prismaFiles);
+    addSchemaNodes(graph, schema);
+  } catch (err) {
+    // A model FlowMap can't read must never cost the rest of the map.
+    parseErrors.push({ path: prismaFiles[0]?.path ?? '(schema)', error: `Schema: ${err instanceof Error ? err.message : String(err)}` });
+  }
+
   // Routes, then the other entry points: message handlers and commands (Message Entry Points plan).
   onProgress?.('routes', 0, 1);
   new RouteDetector(index, options.frameworks).detect(graph);
@@ -139,8 +165,20 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   const flows = buildFlows(graph);
   onProgress?.('analyzing', 1, 1);
 
-  return { graph, analysis, flows, parsed, parseErrors, resolvedByDefinitionProvider, frontend };
+  return {
+    graph,
+    analysis,
+    flows,
+    parsed,
+    parseErrors,
+    resolvedByDefinitionProvider,
+    frontend,
+    schema,
+    schemaFiles: prismaFiles.map((f) => f.path),
+  };
 }
+
+const isPrismaFile = (p: string): boolean => p.toLowerCase().endsWith('.prisma');
 
 /**
  * Drops `<module>` pseudo-functions, constructors and anonymous callbacks that call nothing in the

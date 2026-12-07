@@ -59,6 +59,26 @@ export interface FrontendCallInfo {
   targetDescription: string | null;
 }
 
+/** A table read from the models, for its description (Database Schema plan). */
+export interface SchemaTableTarget {
+  id: string;
+  model: string;
+  tableName: string;
+  orm: string;
+  databaseName: string | null;
+  filePath: string | null;
+  startLine: number | null;
+  endLine: number | null;
+  columns: { name: string; type: string | null; primaryKey: boolean; nullable: boolean; unique: boolean; foreignKey: { table: string; column: string | null } | null }[];
+  relations: { name: string; target: string; cardinality: string | null; custom: boolean; through: string | null }[];
+  constraints: string[];
+  /** The functions and routes that read and write it, by name. */
+  usedBy: { reads: string[]; writes: string[]; other: string[] };
+  bodyHash: string | null;
+  status: string;
+  description: string | null;
+}
+
 export interface EdgeInfo {
   id: string;
   from: string;
@@ -269,10 +289,14 @@ export class LlmStore {
     this.db.run('UPDATE edges SET data_desc = ? WHERE id = ?', [dataDesc, edgeId]);
   }
 
-  /** Databases and services get a plain description without an LLM call. */
+  /**
+   * Databases and services get a plain description without an LLM call. Tables and databases read from
+   * the models are described by the AI instead (describeSchema).
+   */
   describeDataNodes(projectId: string): void {
     for (const r of this.db.all(
-      "SELECT id, kind, name, symbol_key FROM nodes WHERE project_id = ? AND kind IN ('db', 'external') AND description_status != 'done'",
+      `SELECT id, kind, name, symbol_key FROM nodes WHERE project_id = ? AND kind IN ('db', 'external') AND description_status != 'done'
+         AND id NOT IN (SELECT node_id FROM db_tables) AND id NOT IN (SELECT node_id FROM db_databases)`,
       [projectId],
     ) as Row[]) {
       const key = String(r.symbol_key);
@@ -286,6 +310,74 @@ export class LlmStore {
             : `The database, reached through ${client}.`;
       this.db.run("UPDATE nodes SET description = ?, description_status = 'done', updated_at = ? WHERE id = ?", [text, now(), String(r.id)]);
     }
+  }
+
+  /** Tables read from the models, with what the AI needs to describe them (Database Schema plan). */
+  schemaTables(projectId: string): SchemaTableTarget[] {
+    const rows = this.db.all(
+      `SELECT n.id, n.name, n.body_hash, n.description, n.description_status, n.description_body_hash, n.stale_reason,
+              n.start_line, n.end_line, f.path AS file_path, t.orm, t.model, t.table_name, t.columns_json, t.relations_json,
+              t.constraints_json, d.name AS database_name
+       FROM db_tables t JOIN nodes n ON n.id = t.node_id LEFT JOIN files f ON f.id = n.file_id
+       LEFT JOIN nodes d ON d.id = t.database_node_id
+       WHERE t.project_id = ? ORDER BY t.table_name`,
+      [projectId],
+    ) as Row[];
+    const names = new Map((this.db.all('SELECT node_id, model FROM db_tables WHERE project_id = ?', [projectId]) as Row[]).map((r) => [String(r.node_id), String(r.model)]));
+    const access = new Map<string, { reads: string[]; writes: string[]; other: string[] }>();
+    for (const r of this.db.all(
+      `SELECT e.to_node_id, e.access, n.name FROM edges e JOIN nodes n ON n.id = e.from_node_id
+       WHERE e.project_id = ? AND e.to_node_id IN (SELECT node_id FROM db_tables)`,
+      [projectId],
+    ) as Row[]) {
+      const entry = access.get(String(r.to_node_id)) ?? { reads: [], writes: [], other: [] };
+      const list = r.access === 'read' ? entry.reads : r.access === 'write' ? entry.writes : entry.other;
+      if (!list.includes(String(r.name))) list.push(String(r.name));
+      access.set(String(r.to_node_id), entry);
+    }
+    return rows.map((r) => {
+      const outdated = r.description_status === 'done' && r.description_body_hash !== r.body_hash;
+      const relations = (json<{ name: string; target: string; targetId: string | null; cardinality: string | null; custom: boolean; through: string | null }[]>(r.relations_json) ?? []).map((rel) => ({
+        ...rel,
+        target: rel.targetId ? names.get(rel.targetId) ?? rel.target : rel.target,
+      }));
+      return {
+        id: String(r.id),
+        model: String(r.model),
+        tableName: String(r.table_name),
+        orm: String(r.orm),
+        databaseName: str(r.database_name),
+        filePath: str(r.file_path),
+        startLine: num(r.start_line),
+        endLine: num(r.end_line),
+        columns: json(r.columns_json) ?? [],
+        relations,
+        constraints: json(r.constraints_json) ?? [],
+        usedBy: access.get(String(r.id)) ?? { reads: [], writes: [], other: [] },
+        bodyHash: str(r.body_hash),
+        status: outdated ? 'stale' : String(r.description_status),
+        description: str(r.description),
+      };
+    });
+  }
+
+  /** Databases read from the models, with their tables' descriptions. */
+  schemaDatabases(projectId: string): { id: string; name: string; orm: string; bodyHash: string | null; status: string; tables: { name: string; tableName: string; description: string | null }[] }[] {
+    return (this.db.all(
+      `SELECT n.id, n.name, n.body_hash, n.description_status, n.description_body_hash, d.orm FROM db_databases d JOIN nodes n ON n.id = d.node_id
+       WHERE d.project_id = ?`,
+      [projectId],
+    ) as Row[]).map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      orm: String(r.orm),
+      bodyHash: str(r.body_hash),
+      status: r.description_status === 'done' && r.description_body_hash !== r.body_hash ? 'stale' : String(r.description_status),
+      tables: (this.db.all(
+        'SELECT t.model, t.table_name, n.description FROM db_tables t JOIN nodes n ON n.id = t.node_id WHERE t.database_node_id = ? ORDER BY t.table_name',
+        [String(r.id)],
+      ) as Row[]).map((t) => ({ name: String(t.model), tableName: String(t.table_name), description: str(t.description) })),
+    }));
   }
 
   flowsToSummarize(projectId: string): { routeId: string; name: string; staleReason: string | null }[] {

@@ -23,6 +23,8 @@ export interface VisibleGraph {
  * framework calls, are hidden unless `showAll` is on: otherwise they pile up in one long column.
  */
 export function visibleGraph(graph: MapGraph, showAll: boolean, screenLinks = false): VisibleGraph {
+  // A database's schema: every table, used or not.
+  if (graph.schemaView) return { nodes: graph.nodes, edges: graph.edges, hidden: 0 };
   if (graph.screenView) {
     // Screens view: everything, with screen-to-screen links only when asked for.
     return { nodes: graph.nodes, edges: screenLinks ? graph.edges : graph.edges.filter((e) => e.kind !== 'navigates'), hidden: 0 };
@@ -144,11 +146,15 @@ export async function layoutBoxes(
 
 /**
  * Groups view: everything linked to one box. Downstream, the groups it calls and the groups those call;
- * upstream, the screens and groups that call it, and so on. For a screen that's the groups it reaches.
+ * upstream, the screens and groups that call it, and so on. For a screen that's the groups it reaches
+ * and the databases they use; for a database, the groups that use it and the screens behind them.
  * Returns the boxes and the arrow ids (`from>to`) on the way.
  */
-export function linkedTo(id: string, g: Pick<GroupsOverview, 'links' | 'screenLinks'>): { nodes: Set<string>; edges: Set<string> } {
-  const links = [...g.screenLinks, ...g.links];
+export function linkedTo(
+  id: string,
+  g: Pick<GroupsOverview, 'links' | 'screenLinks'> & Partial<Pick<GroupsOverview, 'databaseLinks'>>,
+): { nodes: Set<string>; edges: Set<string> } {
+  const links = [...g.screenLinks, ...g.links, ...(g.databaseLinks ?? [])];
   const nodes = new Set([id]);
   const edges = new Set<string>();
   const walk = (forward: boolean) => {

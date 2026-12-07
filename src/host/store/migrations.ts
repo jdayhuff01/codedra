@@ -447,4 +447,36 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_frontend_listens_from ON frontend_listens (from_node_id);
     `,
   },
+  {
+    // Database schema (2026-12-06, Database Schema plan). Databases and tables are `db` nodes as before;
+    // these tables hold what the ORM models declare. `edges.access` marks calls into a table as reads
+    // or writes.
+    version: 7,
+    sql: /* sql */ `
+      ALTER TABLE edges ADD COLUMN access TEXT CHECK (access IN ('read', 'write'));
+
+      CREATE TABLE db_databases (
+        node_id     TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+        project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        orm         TEXT NOT NULL,
+        dialect     TEXT,
+        files_json  TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX idx_db_databases_project ON db_databases (project_id);
+
+      CREATE TABLE db_tables (
+        node_id          TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+        project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        database_node_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+        orm              TEXT NOT NULL,
+        model            TEXT NOT NULL,
+        table_name       TEXT NOT NULL,
+        columns_json     TEXT NOT NULL DEFAULT '[]',
+        relations_json   TEXT NOT NULL DEFAULT '[]',
+        constraints_json TEXT NOT NULL DEFAULT '[]'
+      );
+      CREATE INDEX idx_db_tables_project  ON db_tables (project_id);
+      CREATE INDEX idx_db_tables_database ON db_tables (database_node_id);
+    `,
+  },
 ];

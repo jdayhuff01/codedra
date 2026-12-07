@@ -9,6 +9,7 @@ import { analyzeGraph } from '../graph/analyzer';
 import { buildFlows } from '../graph/flows';
 import { LAYER, type GraphEdge, type GraphNode, type ParserGraph } from '../graph/model';
 import type { IndexedFile } from '../indexer/fileIndexer';
+import type { DbSchema } from '../schema/model';
 import { MIGRATIONS, type Migration } from './migrations';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
@@ -462,12 +463,12 @@ export class Store {
 
       const insertEdge = this.db.prepare(
         `INSERT INTO edges (id, edge_key, project_id, from_node_id, to_node_id, kind, seq, call_line, call_text, args_json,
-           is_async_fire_and_forget, is_back_edge, resolved_by, trigger_json, source, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
+           is_async_fire_and_forget, is_back_edge, resolved_by, trigger_json, access, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'parser', ?, ?)`,
       );
       const updateEdge = this.db.prepare(
         `UPDATE edges SET kind = ?, seq = ?, call_line = ?, call_text = ?, args_json = ?, is_async_fire_and_forget = ?,
-           is_back_edge = ?, resolved_by = ?, trigger_json = ?, updated_at = ?
+           is_back_edge = ?, resolved_by = ?, trigger_json = ?, access = ?, updated_at = ?
          WHERE id = ?`,
       );
       try {
@@ -482,6 +483,7 @@ export class Store {
             edge.isBackEdge ? 1 : 0,
             edge.resolvedBy,
             edge.trigger ? JSON.stringify(edge.trigger) : null,
+            edge.access ?? null,
           ];
           const existingId = existingEdges.get(key);
           if (existingId) {
@@ -535,6 +537,9 @@ export class Store {
           ]);
         }
       }
+
+      // ---- database schema (Database Schema plan) ----
+      if (map.schema) this.writeSchema(projectId, map.schema, idOf, (key) => matches.has(key));
 
       // ---- cycles, back edges and flows: from everything stored, inferred edges included ----
       this.recompute(projectId, ts);
@@ -601,6 +606,30 @@ export class Store {
           c.method, c.pathWritten, c.pattern, c.trigger.kind, c.trigger.key, c.trigger.label, prev?.llm ?? null,
           JSON.stringify(c.via.filter(known).map(idOf)), c.callLine, c.evidenceFile, c.evidenceLine, c.match,
           prev?.created ?? ts, ts,
+        ],
+      );
+    }
+  }
+
+  /** Replaces the schema read from the models. Relations point at table node IDs. */
+  private writeSchema(projectId: string, schema: DbSchema, idOf: (key: string) => string, known: (key: string) => boolean): void {
+    this.db.run('DELETE FROM db_tables WHERE project_id = ?', [projectId]);
+    this.db.run('DELETE FROM db_databases WHERE project_id = ?', [projectId]);
+    for (const d of schema.databases) {
+      if (!known(d.key)) continue;
+      this.db.run('INSERT INTO db_databases (node_id, project_id, orm, dialect, files_json) VALUES (?, ?, ?, ?, ?)', [
+        idOf(d.key), projectId, d.orm, d.dialect, JSON.stringify(d.files),
+      ]);
+    }
+    for (const t of schema.tables) {
+      if (!known(t.key)) continue;
+      const relations = t.relations.map((r) => ({ ...r, targetKey: undefined, targetId: r.targetKey && known(r.targetKey) ? idOf(r.targetKey) : null }));
+      this.db.run(
+        `INSERT INTO db_tables (node_id, project_id, database_node_id, orm, model, table_name, columns_json, relations_json, constraints_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          idOf(t.key), projectId, known(t.database) ? idOf(t.database) : null, t.orm, t.model, t.tableName,
+          JSON.stringify(t.columns), JSON.stringify(relations), JSON.stringify(t.constraints),
         ],
       );
     }
@@ -770,7 +799,7 @@ export class Store {
         unresolved: one("SELECT COUNT(*) AS n FROM unresolved_calls WHERE project_id = ? AND status = 'open'"),
         cycles: one('SELECT COUNT(DISTINCT scc_id) AS n FROM nodes WHERE project_id = ? AND scc_id IS NOT NULL'),
         // What the Update button would work on (same rule as MapReader.staleCount).
-        stale: one("SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external', 'ui_helper')"),
+        stale: one(`SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND ${DESCRIBED_BY_LLM}`),
         parseErrors: one("SELECT COUNT(*) AS n FROM files WHERE project_id = ? AND parse_status = 'error'"),
       },
       routes,
@@ -832,6 +861,8 @@ export interface ParserMapInput {
   frontend?: readonly FrontendCallInput[];
   /** Messages from the extension that screens and components listen for. Absent: leave them as they are. */
   listens?: readonly { from: string; name: string; file: string; line: number }[];
+  /** The database schema from the models. Absent: leave it as it is. */
+  schema?: DbSchema;
 }
 
 /** A frontend call as the linker produces it (structural copy of FrontendCall). */
@@ -850,6 +881,13 @@ export interface FrontendCallInput {
   evidenceLine: number | null;
   match: 'exact' | 'none' | 'unresolved' | 'external';
 }
+
+/**
+ * Boxes the AI describes (so the Update button counts them): everything but services, helpers and
+ * databases, except that tables and databases read from the models are described too.
+ */
+export const DESCRIBED_BY_LLM = `(kind NOT IN ('db', 'external', 'ui_helper')
+  OR id IN (SELECT node_id FROM db_tables) OR id IN (SELECT node_id FROM db_databases))`;
 
 const isSkipped = (status: string): boolean => status === 'ignored' || status === 'unsupported';
 

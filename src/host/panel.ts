@@ -8,6 +8,8 @@ export interface ShowOptions {
   routeId?: string;
   /** Open the map on one screen end to end (spec §4e step 11). */
   screenId?: string;
+  /** Open the map on one database's schema (Database Schema plan). */
+  databaseId?: string;
 }
 
 export class FlowMapPanel {
@@ -25,6 +27,7 @@ export class FlowMapPanel {
       broadcast('navigate', { screen, scanId: options.scanId });
       if (options.routeId) broadcast('map.focusRoute', { routeId: options.routeId });
       if (options.screenId) broadcast('map.focusScreen', { screenId: options.screenId });
+      if (options.databaseId) broadcast('map.focusDatabase', { databaseId: options.databaseId });
       return;
     }
     const panel = vscode.window.createWebviewPanel('flowmap', 'FlowMap', vscode.ViewColumn.One, {
@@ -46,8 +49,8 @@ export class FlowMapPanel {
       view: 'panel',
       screen,
       'scan-id': options.scanId,
-      // The map's starting view: a route's flow, or `screen:<id>` for one screen.
-      'route-id': options.screenId ? `screen:${options.screenId}` : options.routeId,
+      // The map's starting view: a route's flow, `screen:<id>` for one screen, `schema:<id>` for a database.
+      'route-id': options.screenId ? `screen:${options.screenId}` : options.databaseId ? `schema:${options.databaseId}` : options.routeId,
     });
     this.disposables.push(connectWebview(panel.webview, handle));
     panel.onDidDispose(() => this.dispose(), null, this.disposables);

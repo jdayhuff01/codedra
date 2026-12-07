@@ -25,6 +25,8 @@ export interface UiActions {
   getSelection(): string | null;
   showRoute(routeId: string): void;
   showScreen(screenId: string): void;
+  /** Opens the map on one database's schema. */
+  showDatabase(databaseId: string): void;
   /** Opens the map, centred on the current selection. */
   showMap(): void;
   /** Opens .flowmap/app-brief.md in the editor. */
@@ -95,6 +97,7 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
       return ws.reader.graph(ws.project.id, payload.routeId ?? null, payload.groupId ?? null, {
         view: payload.view ?? null,
         screenId: payload.screenId ?? null,
+        databaseId: payload.databaseId ?? null,
       });
     },
     'map.getGroups': () => {
@@ -115,6 +118,7 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     'map.getFlow': (payload) => requireWorkspace().reader.flow(payload.routeId),
     'map.showRoute': (payload) => ui.showRoute(payload.routeId),
     'map.showScreen': (payload) => ui.showScreen(payload.screenId),
+    'map.showDatabase': (payload) => ui.showDatabase(payload.databaseId),
     'map.showMap': () => ui.showMap(),
 
     'node.get': (payload) => requireWorkspace().reader.node(payload.nodeId),

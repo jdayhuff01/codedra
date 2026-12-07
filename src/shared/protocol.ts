@@ -9,7 +9,8 @@ export type NodeKind =
   | 'route' | 'middleware' | 'dependency' | 'function' | 'method' | 'db' | 'external' | 'job'
   // Frontends (spec §4e). `missing` is the "No matching route" marker in the Screens view.
   | 'screen' | 'component' | 'app' | 'ui_helper' | 'missing';
-export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency' | 'renders' | 'http' | 'navigates';
+/** `references`: a foreign key or relation between two tables, drawn only in the schema view. */
+export type EdgeKind = 'call' | 'handler' | 'middleware' | 'dependency' | 'renders' | 'http' | 'navigates' | 'references';
 export type DescriptionStatus = 'pending' | 'done' | 'stale' | 'failed';
 
 /** A box on the map. */
@@ -49,6 +50,82 @@ export interface MapNode {
   usedOnScreens?: number;
   /** Routes, when the workspace has a frontend: no screen calls it. */
   notCalledByApp?: boolean;
+  /** A table read from the models (Database Schema plan). */
+  table?: TableSummary;
+  /** A database read from the models: how many tables it has. */
+  database?: { tables: number; orm: string };
+}
+
+/** A column as the model declares it. */
+export interface SchemaColumnView {
+  name: string;
+  /** The attribute or field name in the code, when it differs. */
+  attr: string | null;
+  type: string | null;
+  primaryKey: boolean;
+  nullable: boolean;
+  unique: boolean;
+  indexed: boolean;
+  default: string | null;
+  foreignKey: { table: string; column: string | null; onDelete: string | null } | null;
+  /** The mixin or base class it comes from. */
+  from: string | null;
+  line: number | null;
+}
+
+export interface TableSummary {
+  tableName: string;
+  orm: string;
+  columns: SchemaColumnView[];
+  /** No code on the map reads or writes it. */
+  unused: boolean;
+  /** Read and write calls into it. */
+  reads: number;
+  writes: number;
+}
+
+export interface TableRelationView {
+  name: string;
+  /** The table it points at, if it's on the map. */
+  targetId: string | null;
+  targetName: string;
+  cardinality: 'one' | 'many' | null;
+  /** Joined in code with no foreign key. */
+  custom: boolean;
+  through: string | null;
+}
+
+/** Code that reads or writes a table. */
+export interface TableUse {
+  nodeId: string;
+  name: string;
+  kind: NodeKind;
+  access: 'read' | 'write' | null;
+  callLine: number | null;
+  /** The routes whose flow reaches this call. */
+  routes: { id: string; name: string }[];
+}
+
+export interface TableDetail {
+  tableName: string;
+  model: string;
+  orm: string;
+  database: { id: string; name: string } | null;
+  columns: SchemaColumnView[];
+  constraints: string[];
+  relations: TableRelationView[];
+  /** Tables with a foreign key to this one. */
+  referencedBy: { id: string; name: string; column: string }[];
+  uses: TableUse[];
+}
+
+export interface DatabaseDetail {
+  orm: string;
+  /** Files the schema was read from. */
+  files: string[];
+  tables: { id: string; name: string; tableName: string; description: string | null; columns: number; unused: boolean }[];
+  /** Feature groups that use it, with read and write counts. */
+  groups: { id: string; name: string; reads: number; writes: number }[];
 }
 
 export interface FeatureGroup {
@@ -70,6 +147,10 @@ export interface GroupsOverview {
   screens: { id: string; name: string; kind: 'screen' | 'app'; description: string | null; calls: number }[];
   /** Backend calls from a screen (including its components) into a group's routes, counted. */
   screenLinks: { from: string; to: string; calls: number }[];
+  /** Databases read from the models, shown on the right of the Groups view (Database Schema plan). */
+  databases: { id: string; name: string; description: string | null; tables: number; tableNames: string[] }[];
+  /** Reads and writes from a group's code into a database's tables, counted. */
+  databaseLinks: { from: string; to: string; reads: number; writes: number; calls: number }[];
 }
 
 /** An arrow on the map. */
@@ -88,6 +169,10 @@ export interface MapEdge {
   label?: string | null;
   /** Frontend call arrows: how the call was linked to its route. */
   match?: FrontendMatch;
+  /** Calls into a table: reads or writes it. */
+  access?: 'read' | 'write' | null;
+  /** Schema view: a relation with no foreign key behind it ("linked in code"). */
+  custom?: boolean;
 }
 
 export type FrontendMatch = 'exact' | 'inferred' | 'none' | 'unresolved' | 'external';
@@ -143,6 +228,8 @@ export interface MapGraph {
   groupId: string | null;
   /** Set when the graph is the Screens view ('screens') or one screen end to end (the screen's ID). */
   screenView?: string | null;
+  /** Set when the graph is one database's schema (the database's ID). */
+  schemaView?: string | null;
   /** In a group view: boxes from other groups that the group calls, shown faded. */
   contextNodeIds: string[];
   /** Every feature group, for colour tags. */
@@ -211,6 +298,10 @@ export interface NodeDetail {
   frontend: FrontendDetail | null;
   /** Routes: the screens that call it. */
   usedBy: FrontendCallView[];
+  /** Tables read from the models. */
+  table?: TableDetail | null;
+  /** Databases read from the models. */
+  database?: DatabaseDetail | null;
 }
 
 export interface SourceSnippet {
@@ -398,9 +489,12 @@ export interface RequestMap {
   'scan.cancel': { payload: { scanId: string }; result: void };
   'scan.get': { payload: { scanId: string }; result: ScanInfo | null };
   'map.getOverview': { payload: void; result: MapOverview };
-  /** Everything (backend only), one route's flow, one feature group, the Screens view, or one screen end to end. */
+  /**
+   * Everything (backend only), one route's flow, one feature group, the Screens view, one screen end to
+   * end, or one database's schema.
+   */
   'map.getGraph': {
-    payload: { routeId?: string | null; groupId?: string | null; view?: 'screens' | null; screenId?: string | null };
+    payload: { routeId?: string | null; groupId?: string | null; view?: 'screens' | null; screenId?: string | null; databaseId?: string | null };
     result: MapGraph;
   };
   'map.getGroups': { payload: void; result: GroupsOverview };
@@ -432,6 +526,8 @@ export interface RequestMap {
   'map.showRoute': { payload: { routeId: string }; result: void };
   /** Opens the map on one screen end to end (used by the Inspector and the routes list). */
   'map.showScreen': { payload: { screenId: string }; result: void };
+  /** Opens the map on one database's tables and how they link (Database Schema plan). */
+  'map.showDatabase': { payload: { databaseId: string }; result: void };
   /** Opens the map, centred on the current selection. */
   'map.showMap': { payload: void; result: void };
 }
@@ -463,6 +559,8 @@ export interface EventMap {
   'map.focusRoute': { routeId: string };
   /** Show one screen end to end (e.g. clicked in the routes list). */
   'map.focusScreen': { screenId: string };
+  /** Show one database's schema. */
+  'map.focusDatabase': { databaseId: string };
   /** The Update button's state: how many boxes are out of date, and whether an update is running. */
   'descriptions.state': DescriptionsState;
 }

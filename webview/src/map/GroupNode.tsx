@@ -73,3 +73,39 @@ function ScreenBoxView({ data }: NodeProps<ScreenBoxFlowNode>) {
 }
 
 export const ScreenBox = memo(ScreenBoxView);
+
+// ---- A database on the right of the Groups view (Database Schema plan) ----
+
+export const DB_BOX_WIDTH = 230;
+export const DB_BOX_HEIGHT = 84;
+
+export type DatabaseBoxData = { database: GroupsOverview['databases'][number]; expanded?: boolean; hint?: string | null };
+export type DatabaseBoxFlowNode = Node<DatabaseBoxData, 'databaseBox'>;
+
+function DatabaseBoxView({ data }: NodeProps<DatabaseBoxFlowNode>) {
+  const d = data.database;
+  return (
+    <div
+      className={`fm-db-box${data.expanded ? ' expanded' : ''}`}
+      style={{ width: DB_BOX_WIDTH, ...(data.expanded ? { minHeight: DB_BOX_HEIGHT } : { height: DB_BOX_HEIGHT }) }}
+      title={data.expanded ? undefined : d.description ?? `${d.name}: ${d.tableNames.join(', ')}`}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      <div className="fm-screen-box-name">
+        <span className="fm-tag">db</span> {d.name}
+      </div>
+      {data.expanded ? (
+        <div className={`fm-screen-box-desc${d.description ? '' : ' muted'}`}>{d.description ?? 'Not described yet: run Update to describe it.'}</div>
+      ) : (
+        <div className="fm-db-box-tables mono">{d.tableNames.join(', ')}</div>
+      )}
+      <div className="fm-group-counts">
+        {d.tables} {d.tables === 1 ? 'table' : 'tables'} · schema from code
+      </div>
+      {data.expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
+      <Handle type="source" position={Position.Right} isConnectable={false} />
+    </div>
+  );
+}
+
+export const DatabaseBox = memo(DatabaseBoxView);

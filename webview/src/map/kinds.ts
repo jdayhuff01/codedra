@@ -60,6 +60,20 @@ export function nodeSize(node: MapNode): { width: number; height: number } {
   return { width, height: node.description ? 96 : 70 };
 }
 
+// ---- Schema view: a table box lists its columns (Database Schema plan) ----
+
+export const TABLE_WIDTH = 270;
+/** Columns listed in a table box before "+N more"; the Inspector has them all. */
+export const TABLE_MAX_COLUMNS = 12;
+const TABLE_HEAD = 50;
+const TABLE_ROW = 19;
+
+export function tableSize(node: MapNode): { width: number; height: number } {
+  const count = node.table?.columns.length ?? 0;
+  const rows = Math.min(count, TABLE_MAX_COLUMNS) + (count > TABLE_MAX_COLUMNS ? 1 : 0);
+  return { width: TABLE_WIDTH, height: TABLE_HEAD + Math.max(rows, 1) * TABLE_ROW + 26 };
+}
+
 /** `(userId, items, paymentMethodId) → Promise<Order>`, shortened to fit a box. */
 export function paramsLine(node: MapNode): string {
   const params = (node.params ?? []).map((p) => p.name).join(', ');
@@ -71,6 +85,7 @@ export function fileLine(node: MapNode): string {
   if (node.kind === 'app') return 'runs on every screen';
   if (node.kind === 'missing') return 'not in the backend';
   if (!node.filePath) return node.kind === 'db' ? 'database' : 'outside the app';
+  if (node.database) return `${node.database.tables} ${node.database.tables === 1 ? 'table' : 'tables'} · schema from code`;
   return `${node.filePath}${node.startLine ? `:${node.startLine}` : ''}`;
 }
 

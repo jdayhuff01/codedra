@@ -1,7 +1,11 @@
 // Read-only queries behind the map, the Inspector and the routes list (spec §3b map.*, node.*, search.*).
 import type { Database } from 'node-sqlite3-wasm';
 import type {
+  DatabaseDetail,
   DescriptionStatus,
+  SchemaColumnView,
+  TableDetail,
+  TableUse,
   EdgeKind,
   FeatureGroup,
   FlowInfo,
@@ -17,6 +21,7 @@ import type {
   ScreenLink,
   SearchHit,
 } from '../../shared/protocol';
+import { DESCRIBED_BY_LLM } from './store';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
 
@@ -27,7 +32,7 @@ const NODE_COLUMNS = `n.id, n.project_id, n.kind, n.layer, n.name, n.http_method
   (SELECT COUNT(*) FROM unresolved_calls u WHERE u.from_node_id = n.id AND u.status = 'open') AS unresolved_count`;
 
 const EDGE_COLUMNS = `e.id, e.from_node_id, e.to_node_id, e.kind, e.seq, e.call_line, e.call_text,
-  e.is_async_fire_and_forget, e.is_back_edge, e.source, e.trigger_json`;
+  e.is_async_fire_and_forget, e.is_back_edge, e.source, e.trigger_json, e.access`;
 
 /** Frontend boxes and arrows: the Screens view's, kept out of the backend views (spec §4e step 11). */
 const FRONTEND_KINDS = new Set<NodeKind>(['screen', 'component', 'app', 'ui_helper']);
@@ -58,10 +63,11 @@ export class MapReader {
     projectId: string,
     routeId: string | null,
     groupId: string | null = null,
-    frontend: { view?: 'screens' | null; screenId?: string | null } = {},
+    frontend: { view?: 'screens' | null; screenId?: string | null; databaseId?: string | null } = {},
   ): MapGraph {
     const groups = this.groups(projectId).groups;
     const base = { routeId: null, groupId: null, contextNodeIds: [] as string[], groups };
+    if (frontend.databaseId) return { ...base, ...this.schemaGraph(projectId, frontend.databaseId), schemaView: frontend.databaseId };
     if (frontend.screenId) return { ...base, ...this.screenGraph(projectId, frontend.screenId), screenView: frontend.screenId };
     if (frontend.view === 'screens') return { ...base, ...this.screensGraph(projectId), screenView: 'screens' };
     if (routeId) {
@@ -232,8 +238,12 @@ export class MapReader {
     return out;
   }
 
-  /** Frontend facts on boxes: unused, suggested, how many screens show a component, routes no screen calls. */
-  private decorate(projectId: string, nodes: MapNode[]): MapNode[] {
+  /**
+   * Facts on boxes that come from other tables: a table's columns and use, a database's size, and for
+   * the frontend: unused, suggested, how many screens show a component, routes no screen calls.
+   */
+  private decorate(projectId: string, list: MapNode[]): MapNode[] {
+    const nodes = list.some((n) => n.kind === 'db') ? this.withSchema(projectId, list) : list;
     if (!nodes.some((n) => FRONTEND_KINDS.has(n.kind) || n.kind === 'route')) return nodes;
     const hasFrontend = this.hasFrontend(projectId);
     if (!hasFrontend) return nodes;
@@ -248,6 +258,235 @@ export class MapReader {
       if (n.kind === 'route') return { ...n, notCalledByApp: n.httpMethod !== 'CMD' && !called.has(n.id) };
       if (n.kind === 'component') return { ...n, usedOnScreens: showing.get(n.id)?.length ?? 0 };
       return n;
+    });
+  }
+
+  // ---- database schema (Database Schema plan) ----
+
+  /** Columns and read/write counts on table boxes; table counts on database boxes. */
+  private withSchema(projectId: string, nodes: MapNode[]): MapNode[] {
+    const tables = this.tableRows(projectId);
+    if (!tables.size) return nodes;
+    const databases = new Map<string, { tables: number; orm: string }>();
+    for (const r of this.db.all('SELECT node_id, orm FROM db_databases WHERE project_id = ?', [projectId]) as Row[]) {
+      databases.set(String(r.node_id), { tables: [...tables.values()].filter((t) => t.databaseId === String(r.node_id)).length, orm: String(r.orm) });
+    }
+    const access = this.accessCounts(projectId);
+    return nodes.map((n) => {
+      if (n.kind !== 'db') return n;
+      const t = tables.get(n.id);
+      if (t) {
+        const a = access.get(n.id) ?? { reads: 0, writes: 0, calls: 0 };
+        return { ...n, table: { tableName: t.tableName, orm: t.orm, columns: t.columns, unused: a.calls === 0, reads: a.reads, writes: a.writes } };
+      }
+      const d = databases.get(n.id);
+      return d ? { ...n, database: d } : n;
+    });
+  }
+
+  private tableRows(projectId: string): Map<string, TableRow> {
+    const out = new Map<string, TableRow>();
+    for (const r of this.db.all('SELECT * FROM db_tables WHERE project_id = ?', [projectId]) as Row[]) {
+      out.set(String(r.node_id), {
+        id: String(r.node_id),
+        databaseId: str(r.database_node_id),
+        orm: String(r.orm),
+        model: String(r.model),
+        tableName: String(r.table_name),
+        columns: parseJson<SchemaColumnView[]>(r.columns_json) ?? [],
+        relations: parseJson<StoredRelation[]>(r.relations_json) ?? [],
+        constraints: parseJson<string[]>(r.constraints_json) ?? [],
+      });
+    }
+    return out;
+  }
+
+  /** Read, write and all calls into each table. */
+  private accessCounts(projectId: string): Map<string, { reads: number; writes: number; calls: number }> {
+    const out = new Map<string, { reads: number; writes: number; calls: number }>();
+    for (const r of this.db.all(
+      `SELECT to_node_id, access, COUNT(*) AS n FROM edges WHERE project_id = ? AND to_node_id IN (SELECT node_id FROM db_tables)
+       GROUP BY to_node_id, access`,
+      [projectId],
+    ) as Row[]) {
+      const id = String(r.to_node_id);
+      const entry = out.get(id) ?? { reads: 0, writes: 0, calls: 0 };
+      const n = Number(r.n);
+      entry.calls += n;
+      if (r.access === 'read') entry.reads += n;
+      if (r.access === 'write') entry.writes += n;
+      out.set(id, entry);
+    }
+    return out;
+  }
+
+  /** One database: a box per table, with arrows for foreign keys and for relations joined in code. */
+  private schemaGraph(projectId: string, databaseId: string): Pick<MapGraph, 'nodes' | 'edges'> {
+    const all = this.tableRows(projectId);
+    const tables = [...all.values()].filter((t) => t.databaseId === databaseId);
+    const ids = new Set(tables.map((t) => t.id));
+    const byTableName = new Map(tables.map((t) => [t.tableName, t.id]));
+    const edges: MapEdge[] = [];
+    const ref = (from: string, to: string, label: string, custom: boolean, n: number): MapEdge => ({
+      id: `ref:${from}:${to}:${n}`,
+      from,
+      to,
+      kind: 'references',
+      seq: n,
+      callLine: null,
+      callText: null,
+      fireAndForget: false,
+      isBackEdge: false,
+      source: 'parser',
+      label,
+      custom,
+    });
+    const linked = new Set<string>();
+    for (const t of tables) {
+      t.columns.forEach((c, i) => {
+        const target = c.foreignKey ? byTableName.get(c.foreignKey.table) : undefined;
+        if (!target) return;
+        linked.add([t.id, target].sort().join('|'));
+        edges.push(ref(t.id, target, c.foreignKey?.onDelete === 'CASCADE' ? `${c.name} · cascade` : c.name, false, i));
+      });
+    }
+    // Relations with no foreign key of their own: joined in code, or many-to-many through a join table
+    // that isn't on the map (Prisma's hidden `_PostToTag`).
+    const tableNamed = (name: string) => tables.some((x) => x.tableName === name || x.model === name);
+    for (const t of tables) {
+      t.relations.forEach((r, i) => {
+        const hiddenJoin = r.through !== null && !tableNamed(r.through);
+        if ((!r.custom && !hiddenJoin) || !r.targetId || !ids.has(r.targetId)) return;
+        const pair = [t.id, r.targetId].sort().join('|');
+        if (linked.has(pair)) return; // the other side of a relation already drawn
+        linked.add(pair);
+        edges.push(ref(t.id, r.targetId, r.custom ? `${r.name} · linked in code` : 'many to many', r.custom, 1000 + i));
+      });
+    }
+    return { nodes: this.decorate(projectId, this.nodesById([...ids])), edges };
+  }
+
+  private tableDetail(projectId: string, nodeId: string): TableDetail | null {
+    const all = this.tableRows(projectId);
+    const t = all.get(nodeId);
+    if (!t) return null;
+    const names = new Map([...all.values()].map((x) => [x.id, x.model]));
+    const db = t.databaseId ? (this.db.get('SELECT id, name FROM nodes WHERE id = ?', [t.databaseId]) as Row | null) : null;
+    const referencedBy = [...all.values()].flatMap((other) =>
+      other.databaseId === t.databaseId
+        ? other.columns.filter((c) => c.foreignKey?.table === t.tableName).map((c) => ({ id: other.id, name: other.model, column: c.name }))
+        : [],
+    );
+    const routesOf = new Map<string, { id: string; name: string }[]>();
+    for (const r of this.db.all(
+      `SELECT DISTINCT e.from_node_id, rt.id, rt.name FROM flow_steps fs JOIN edges e ON e.id = fs.edge_id
+       JOIN flows fl ON fl.id = fs.flow_id JOIN nodes rt ON rt.id = fl.route_node_id
+       WHERE e.to_node_id = ? ORDER BY rt.name`,
+      [nodeId],
+    ) as Row[]) {
+      const from = String(r.from_node_id);
+      routesOf.set(from, [...(routesOf.get(from) ?? []), { id: String(r.id), name: String(r.name) }]);
+    }
+    const seen = new Set<string>();
+    const uses: TableUse[] = [];
+    for (const r of this.db.all(
+      `SELECT e.from_node_id, e.access, e.call_line, n.name, n.kind FROM edges e JOIN nodes n ON n.id = e.from_node_id
+       WHERE e.to_node_id = ? ORDER BY CASE e.access WHEN 'write' THEN 0 WHEN 'read' THEN 1 ELSE 2 END, n.name`,
+      [nodeId],
+    ) as Row[]) {
+      const key = `${String(r.from_node_id)}|${str(r.access)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uses.push({
+        nodeId: String(r.from_node_id),
+        name: String(r.name),
+        kind: String(r.kind) as NodeKind,
+        access: r.access === 'read' || r.access === 'write' ? r.access : null,
+        callLine: num(r.call_line),
+        routes: routesOf.get(String(r.from_node_id)) ?? [],
+      });
+    }
+    return {
+      tableName: t.tableName,
+      model: t.model,
+      orm: t.orm,
+      database: db ? { id: String(db.id), name: String(db.name) } : null,
+      columns: t.columns,
+      constraints: t.constraints,
+      relations: t.relations.map((r) => ({
+        name: r.name,
+        targetId: r.targetId,
+        targetName: r.targetId ? names.get(r.targetId) ?? r.target : r.target,
+        cardinality: r.cardinality,
+        custom: r.custom,
+        through: r.through,
+      })),
+      referencedBy,
+      uses,
+    };
+  }
+
+  private databaseDetail(projectId: string, nodeId: string): DatabaseDetail | null {
+    const row = this.db.get('SELECT orm, files_json FROM db_databases WHERE node_id = ?', [nodeId]) as Row | null;
+    if (!row) return null;
+    const access = this.accessCounts(projectId);
+    const tables = [...this.tableRows(projectId).values()].filter((t) => t.databaseId === nodeId);
+    const described = new Map(this.nodesById(tables.map((t) => t.id)).map((n) => [n.id, n.description]));
+    const groups = this.databaseLinks(projectId).filter((l) => l.to === nodeId);
+    const groupNames = new Map((this.db.all('SELECT id, name FROM feature_groups WHERE project_id = ?', [projectId]) as Row[]).map((r) => [String(r.id), String(r.name)]));
+    return {
+      orm: String(row.orm),
+      files: parseJson<string[]>(row.files_json) ?? [],
+      tables: tables
+        .map((t) => ({
+          id: t.id,
+          name: t.model,
+          tableName: t.tableName,
+          description: described.get(t.id) ?? null,
+          columns: t.columns.length,
+          unused: (access.get(t.id)?.calls ?? 0) === 0,
+        }))
+        .sort((a, b) => a.tableName.localeCompare(b.tableName)),
+      groups: groups
+        .map((g) => ({ id: g.from, name: groupNames.get(g.from) ?? '?', reads: g.reads, writes: g.writes }))
+        .sort((a, b) => b.reads + b.writes - (a.reads + a.writes)),
+    };
+  }
+
+  /** Calls from each feature group's code into each database's tables (or the database itself). */
+  private databaseLinks(projectId: string): GroupsOverview['databaseLinks'] {
+    const rows = this.db.all(
+      `SELECT a.feature_group_id AS g, COALESCE(t.database_node_id, d.node_id) AS db, e.access, COUNT(*) AS n
+       FROM edges e JOIN nodes a ON a.id = e.from_node_id
+       LEFT JOIN db_tables t ON t.node_id = e.to_node_id
+       LEFT JOIN db_databases d ON d.node_id = e.to_node_id
+       WHERE e.project_id = ? AND a.feature_group_id IS NOT NULL AND (t.node_id IS NOT NULL OR d.node_id IS NOT NULL)
+       GROUP BY a.feature_group_id, db, e.access`,
+      [projectId],
+    ) as Row[];
+    const out = new Map<string, GroupsOverview['databaseLinks'][number]>();
+    for (const r of rows) {
+      if (r.db === null) continue;
+      const key = `${String(r.g)}|${String(r.db)}`;
+      const link = out.get(key) ?? { from: String(r.g), to: String(r.db), reads: 0, writes: 0, calls: 0 };
+      const n = Number(r.n);
+      link.calls += n;
+      if (r.access === 'read') link.reads += n;
+      if (r.access === 'write') link.writes += n;
+      out.set(key, link);
+    }
+    return [...out.values()];
+  }
+
+  /** The Groups view's right side: each database read from the models. */
+  private databaseBoxes(projectId: string): GroupsOverview['databases'] {
+    const tables = [...this.tableRows(projectId).values()];
+    return (this.db.all(
+      'SELECT n.id, n.name, n.description FROM db_databases d JOIN nodes n ON n.id = d.node_id WHERE d.project_id = ? ORDER BY n.name',
+      [projectId],
+    ) as Row[]).map((r) => {
+      const mine = tables.filter((t) => t.databaseId === String(r.id)).map((t) => t.tableName).sort();
+      return { id: String(r.id), name: String(r.name), description: str(r.description), tables: mine.length, tableNames: mine };
     });
   }
 
@@ -374,7 +613,7 @@ export class MapReader {
        GROUP BY a.feature_group_id, b.feature_group_id`,
       [projectId],
     ) as Row[]).map((r) => ({ from: String(r.from_g), to: String(r.to_g), calls: Number(r.calls) }));
-    return { groups, links, ...this.screenGroupLinks(projectId) };
+    return { groups, links, ...this.screenGroupLinks(projectId), databases: this.databaseBoxes(projectId), databaseLinks: this.databaseLinks(projectId) };
   }
 
   /**
@@ -523,6 +762,8 @@ export class MapReader {
       cycleMembers,
       frontend: isBox ? this.frontendDetail(projectId, node) : null,
       usedBy: node.kind === 'route' ? this.usedBy(projectId, node.id) : [],
+      table: node.kind === 'db' ? this.tableDetail(projectId, node.id) : null,
+      database: node.kind === 'db' && node.database ? this.databaseDetail(projectId, node.id) : null,
     };
   }
 
@@ -574,11 +815,12 @@ export class MapReader {
 
   /**
    * Boxes the Update button would work on: never described, failed, or stale (code changed, a
-   * neighbour changed, or the brief was edited). Databases and services are described without an LLM.
+   * neighbour changed, or the brief was edited). Services, and databases with no schema in the code,
+   * are described without an LLM.
    */
   staleCount(projectId: string): number {
     const row = this.db.get(
-      "SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND kind NOT IN ('db', 'external', 'ui_helper')",
+      `SELECT COUNT(*) AS n FROM nodes WHERE project_id = ? AND description_status != 'done' AND ${DESCRIBED_BY_LLM}`,
       [projectId],
     ) as Row | null;
     return Number(row?.n ?? 0);
@@ -642,7 +884,28 @@ function toEdge(r: Row): MapEdge {
     isBackEdge: Number(r.is_back_edge) === 1,
     source: String(r.source) as MapEdge['source'],
     label: trigger ? (trigger.kind === 'open' ? null : trigger.label) : null,
+    access: r.access === 'read' || r.access === 'write' ? r.access : null,
   };
+}
+
+interface StoredRelation {
+  name: string;
+  target: string;
+  targetId: string | null;
+  cardinality: 'one' | 'many' | null;
+  custom: boolean;
+  through: string | null;
+}
+
+interface TableRow {
+  id: string;
+  databaseId: string | null;
+  orm: string;
+  model: string;
+  tableName: string;
+  columns: SchemaColumnView[];
+  relations: StoredRelation[];
+  constraints: string[];
 }
 
 /** The "No matching route" marker the Screens view draws unmatched calls to. */

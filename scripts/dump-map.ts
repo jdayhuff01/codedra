@@ -64,8 +64,11 @@ async function main() {
 
   if (map.frontend.apps.length) printFrontend(map, nodes, routes);
 
-  const services = nodes.filter((n) => n.kind === 'db' || n.kind === 'external').map((n) => n.symbolKey).sort();
-  console.log(`\nDATABASE AND SERVICES\n  ${services.join('\n  ') || '(none)'}`);
+  printSchema(map);
+
+  const schemaKeys = new Set([...map.schema.tables.map((t) => t.key), ...map.schema.databases.map((d) => d.key)]);
+  const services = nodes.filter((n) => (n.kind === 'db' || n.kind === 'external') && !schemaKeys.has(n.symbolKey)).map((n) => n.symbolKey).sort();
+  console.log(`\nOTHER DATABASE CLIENTS AND SERVICES\n  ${services.join('\n  ') || '(none)'}`);
 
   if (analysis.components.size) {
     console.log('\nCYCLES');
@@ -85,6 +88,40 @@ async function main() {
     console.log(`\nwrote ${jsonOut}`);
   }
   parsers.dispose();
+}
+
+/** Databases and tables read from the models, with columns, relations, and who reads and writes each. */
+function printSchema(map: ParserMap) {
+  const { schema, graph } = map;
+  if (!schema.databases.length) {
+    console.log('\nSCHEMA\n  (no models found)');
+    return;
+  }
+  const short = (key: string) => (key.includes('#') ? key.slice(key.indexOf('#') + 1) : key);
+  for (const db of schema.databases) {
+    const tables = schema.tables.filter((t) => t.database === db.key);
+    console.log(`\nSCHEMA ${graph.nodes.get(db.key)?.name ?? db.key}  [${db.key}, ${db.orm}, ${tables.length} tables]  ${db.files.join(', ')}`);
+    for (const t of tables) {
+      const uses = graph.edges.filter((e) => e.to === t.key);
+      const access = uses.length ? uses.map((e) => `${short(e.from)} ${e.access ?? '?'}`).join(', ') : 'UNUSED';
+      console.log(`  ${t.model} → ${t.tableName}  (${t.file}:${t.startLine})  used by: ${access}`);
+      for (const c of t.columns) {
+        const marks = [
+          c.primaryKey ? 'pk' : '',
+          c.foreignKey ? `fk ${c.foreignKey.table}${c.foreignKey.column ? `.${c.foreignKey.column}` : ''}${c.foreignKey.onDelete ? ` ${c.foreignKey.onDelete}` : ''}` : '',
+          c.nullable && !c.primaryKey ? 'optional' : '',
+          c.unique ? 'unique' : '',
+          c.default ? `default ${c.default}` : '',
+          c.from ? `from ${c.from}` : '',
+        ].filter(Boolean);
+        console.log(`      ${c.name.padEnd(20)} ${(c.type ?? '').padEnd(14)} ${marks.join(', ')}`);
+      }
+      for (const r of t.relations) {
+        console.log(`      ~ ${r.name} → ${r.cardinality ?? '?'} ${r.target}${r.targetKey ? '' : ' (NOT FOUND)'}${r.custom ? ' (linked in code, no FK)' : ''}${r.through ? ` through ${r.through}` : ''}`);
+      }
+      for (const c of t.constraints) console.log(`      # ${c}`);
+    }
+  }
 }
 
 /** Screens, their backend calls with triggers, and the three findings (spec §4e). */

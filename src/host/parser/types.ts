@@ -110,6 +110,23 @@ export interface ClassInfo {
   /** Fields with a known type or initialiser: `this.repo = new X()`, `self.s = s`, constructor parameter properties. */
   fields: Record<string, { type: string | null; init: Expr | null }>;
   line: number;
+  /** Python: the last line of the class. */
+  endLine?: number;
+  /** Python: the bases as written (`db.Model` stays a member expression), for the schema reader. */
+  baseExprs?: Expr[];
+  /** Python: keyword arguments in the class line, e.g. `table=True` in `class Hero(SQLModel, table=True)`. */
+  keywords?: Record<string, Expr>;
+  /** Python: assignments and annotations directly in the class body, in source order (Database Schema plan). */
+  attrs?: ClassAttr[];
+}
+
+/** `name: Annotation = value` (or either half alone) in a Python class body. */
+export interface ClassAttr {
+  name: string;
+  /** The annotation as written, e.g. `Mapped[uuid.UUID | None]`. */
+  annotation: string | null;
+  value: Expr | null;
+  line: number;
 }
 
 export interface ImportInfo {
@@ -159,6 +176,19 @@ export interface ParsedFile {
   jsx?: JsxRecord[];
   /** JavaScript: `case 'x':` and `if (a === 'x')` tests, for message handlers that dispatch on a name. */
   stringTests?: StringTest[];
+  /** TypeScript: interfaces and object type aliases (`type X = { … }`), by name. */
+  shapes?: Record<string, ShapeInfo>;
+}
+
+/** An interface or object type: what its properties are, so `obj.prop` can be followed through it. */
+export interface ShapeInfo {
+  /** Property → its main type name (`scans: ScanService` → `ScanService`), null if not a simple name. */
+  fields: Record<string, string | null>;
+  /** Every member name, methods included (`openInEditor(id): void`). */
+  members: string[];
+  /** `interface A extends B, C` → ['B', 'C']. */
+  bases: string[];
+  line: number;
 }
 
 /** Code that runs only when `subject` equals `value`: one `case` of a `switch`, or the body of an `if`. */

@@ -1,0 +1,8 @@
+{
+  "name": "schema-prisma-fixture",
+  "private": true,
+  "dependencies": {
+    "@prisma/client": "^5.0.0",
+    "express": "^4.19.0"
+  }
+}

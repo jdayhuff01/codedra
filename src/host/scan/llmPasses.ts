@@ -15,6 +15,7 @@ import { describeFrontend, frontendNeedsDescribing } from '../llm/frontendDescri
 import { buildDigest } from '../llm/digest';
 import { runGapFill } from '../llm/gapFill';
 import { groupFeatures } from '../llm/grouper';
+import { describeSchema } from '../llm/schemaDescriber';
 import { reviewChanges } from '../llm/impactReview';
 import { ENTRY_METHODS } from '../messages/entryPoints';
 import type { LlmStore } from '../store/llmStore';
@@ -143,13 +144,25 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
   // Changed functions with a description always go through the review, whatever the scope.
   const changed = nodes.filter((n) => n.status === 'stale' && n.staleReason === 'code_changed' && n.description);
   const frontendTodo = llmStore.frontendBoxes(project.id).filter((b) => frontendNeedsDescribing(b, scope)).length;
-  if (!(await approve(fresh + changed.length + frontendTodo))) {
+  const tablesTodo = llmStore.schemaTables(project.id).filter((t) => t.status !== 'done').length;
+  if (!(await approve(fresh + changed.length + frontendTodo + tablesTodo))) {
     result.skipped = 'declined';
     return result;
   }
 
-  // New functions first, so the review sees descriptions for anything a changed function now calls.
+  // Tables first: a function that writes one is then described knowing what the table holds.
   o.onStage('describing');
+  const tables = await describeSchema({
+    llm,
+    store: llmStore,
+    projectId: project.id,
+    model: setup.models.describe,
+    brief: brief.text,
+    signal,
+    onProgress: (done, total) => o.onProgress('describing', done, total),
+  });
+
+  // New functions next, so the review sees descriptions for anything a changed function now calls.
   const first = await describeAll({ ...describeOptions(o, llm, brief.text), scope: 'new' });
 
   // Changed functions: one conservative review instead of rewriting everything around them.
@@ -167,8 +180,8 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
 
   o.onStage('describing');
   const rest = await describeAll({ ...describeOptions(o, llm, brief.text), scope });
-  result.described = first.described + rest.described;
-  result.descriptionsFailed = rest.failed;
+  result.described = tables.described + first.described + rest.described;
+  result.descriptionsFailed = tables.failed + rest.failed;
   result.flowsSummarized = rest.flows;
 
   // Screens, components and App-wide: after the flows, so each backend call comes with its route's summary.

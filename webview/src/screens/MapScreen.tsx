@@ -21,20 +21,25 @@ import { formatNumber } from '../format';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
+  DB_BOX_HEIGHT,
+  DB_BOX_WIDTH,
+  DatabaseBox,
   GROUP_HEIGHT,
   GROUP_WIDTH,
   GroupNode,
   SCREEN_BOX_HEIGHT,
   SCREEN_BOX_WIDTH,
   ScreenBox,
+  type DatabaseBoxFlowNode,
   type GroupFlowNode,
   type ScreenBoxFlowNode,
 } from '../map/GroupNode';
-import { KIND_LABEL, nodeSize } from '../map/kinds';
+import { KIND_LABEL, nodeSize, tableSize } from '../map/kinds';
+import { TableNode, type TableFlowNode } from '../map/TableNode';
 import { onEvent, request } from '../rpc';
 
 // Not 'group': React Flow has a built-in node type with that name and its own styling.
-const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox };
+const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox, databaseBox: DatabaseBox, table: TableNode };
 
 type View =
   | { kind: 'groups' }
@@ -43,13 +48,15 @@ type View =
   | { kind: 'group'; id: string }
   | { kind: 'route'; id: string }
   | { kind: 'screen'; id: string }
+  /** One database's tables and how they link (Database Schema plan). */
+  | { kind: 'schema'; id: string }
   /** One box and everything connected to it: what leads to it and what it calls. */
   | { kind: 'focus'; id: string };
 
 const encode = (v: View) => ('id' in v ? `${v.kind}:${v.id}` : v.kind);
 const decode = (s: string): View => {
   const [kind, id] = s.split(/:(.*)/);
-  if (kind === 'group' || kind === 'route' || kind === 'screen' || kind === 'focus') return { kind, id };
+  if (kind === 'group' || kind === 'route' || kind === 'screen' || kind === 'schema' || kind === 'focus') return { kind, id };
   return kind === 'groups' ? { kind: 'groups' } : kind === 'screens' ? { kind: 'screens' } : { kind: 'all' };
 };
 
@@ -64,6 +71,9 @@ function zoomOf(n: Node): { view: View; hint: string } | null {
       ? { view: { kind: 'screens' }, hint: 'Click again to see its parts' }
       : { view: { kind: 'screen', id: n.id }, hint: 'Click again to see it end to end' };
   }
+  if (n.type === 'databaseBox') return { view: { kind: 'schema', id: n.id }, hint: 'Click again to see its tables' };
+  if ((n as CodeFlowNode).data.node.database) return { view: { kind: 'schema', id: n.id }, hint: 'Click again to see its tables' };
+  if (n.type === 'table') return { view: { kind: 'focus', id: n.id }, hint: 'Click again to see the code that reads and writes it' };
   switch ((n as CodeFlowNode).data.node.kind) {
     case 'route':
       return { view: { kind: 'route', id: n.id }, hint: 'Click again to open its flow' };
@@ -82,8 +92,8 @@ function zoomOf(n: Node): { view: View; hint: string } | null {
 
 /** What's on the canvas: the code map for a view, or the Groups overview. */
 type Laid =
-  | { mode: 'code'; graph: MapGraph; nodes: CodeFlowNode[]; edges: MapEdge[]; hidden: number }
-  | { mode: 'groups'; overview: GroupsOverview; nodes: (GroupFlowNode | ScreenBoxFlowNode)[]; edges: Edge[] };
+  | { mode: 'code'; graph: MapGraph; nodes: (CodeFlowNode | TableFlowNode)[]; edges: MapEdge[]; hidden: number }
+  | { mode: 'groups'; overview: GroupsOverview; nodes: (GroupFlowNode | ScreenBoxFlowNode | DatabaseBoxFlowNode)[]; edges: Edge[] };
 
 export function MapScreen(props: { nav: Nav; initialRouteId: string | null }) {
   return (
@@ -97,11 +107,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const flow = useReactFlow();
   const [overview, setOverview] = useState<MapOverview | null>(null);
   const [groups, setGroups] = useState<FeatureGroup[]>([]);
+  const [databases, setDatabases] = useState<GroupsOverview['databases']>([]);
   const [view, setView] = useState<View | null>(
     initialRouteId === 'screens'
       ? { kind: 'screens' }
       : initialRouteId?.startsWith('screen:')
       ? { kind: 'screen', id: initialRouteId.slice('screen:'.length) }
+      : initialRouteId?.startsWith('schema:')
+      ? { kind: 'schema', id: initialRouteId.slice('schema:'.length) }
       : initialRouteId
         ? { kind: 'route', id: initialRouteId }
         : null,
@@ -134,6 +147,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       ([o, g]) => {
         setOverview(o);
         setGroups(g.groups);
+        setDatabases(g.databases);
         // First open: start on the Groups view once groups exist.
         setView((v) => v ?? (g.groups.length > 0 ? { kind: 'groups' } : { kind: 'all' }));
       },
@@ -147,6 +161,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       onEvent('map.updated', () => setReloadKey((k) => k + 1)),
       onEvent('map.focusRoute', ({ routeId }) => setView({ kind: 'route', id: routeId })),
       onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
+      onEvent('map.focusDatabase', ({ databaseId }) => setView({ kind: 'schema', id: databaseId })),
       onEvent('selection.changed', ({ nodeId }) => {
         setSelected(nodeId);
         // Something else selected (search, Inspector, editor): the expanded box closes.
@@ -183,14 +198,19 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       if (view.kind === 'groups') {
         const g = await request('map.getGroups');
         // Screens on the left (column 0), the backend groups they call to the right.
+        // Databases in a column on the far right (Database Schema plan).
         const withScreens = g.screens.length > 0;
+        const withDatabases = g.databases.length > 0;
+        const partitioned = withScreens || withDatabases;
+        const groupColumn = withScreens ? 1 : 0;
         const boxes = [
           ...g.screens.map((s) => ({ id: s.id, width: SCREEN_BOX_WIDTH, height: SCREEN_BOX_HEIGHT, partition: 0 })),
-          ...g.groups.map((group) => ({ id: group.id, width: GROUP_WIDTH, height: GROUP_HEIGHT, ...(withScreens ? { partition: 1 } : {}) })),
+          ...g.groups.map((group) => ({ id: group.id, width: GROUP_WIDTH, height: GROUP_HEIGHT, ...(partitioned ? { partition: groupColumn } : {}) })),
+          ...g.databases.map((d) => ({ id: d.id, width: DB_BOX_WIDTH, height: DB_BOX_HEIGHT, partition: groupColumn + 1 })),
         ];
         const allLinks = [...g.screenLinks, ...g.links];
-        const links = allLinks.map((l) => ({ id: `${l.from}>${l.to}`, from: l.from, to: l.to }));
-        const positions = await layoutBoxes(boxes, links, { between: 120, within: 40 }, withScreens);
+        const links = [...allLinks, ...g.databaseLinks].map((l) => ({ id: `${l.from}>${l.to}`, from: l.from, to: l.to }));
+        const positions = await layoutBoxes(boxes, links, { between: 120, within: 40 }, partitioned);
         const at = (id: string) => ({ x: positions.get(id)?.x ?? 0, y: positions.get(id)?.y ?? 0 });
         const screenIds = new Set(g.screens.map((s) => s.id));
         next = {
@@ -217,19 +237,67 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
                 data: { group },
               }),
             ),
+            ...g.databases.map(
+              (database): DatabaseBoxFlowNode => ({
+                id: database.id,
+                type: 'databaseBox',
+                position: at(database.id),
+                width: DB_BOX_WIDTH,
+                height: DB_BOX_HEIGHT,
+                data: { database },
+              }),
+            ),
           ],
-          edges: allLinks.map((l) => ({
-            id: `${l.from}>${l.to}`,
-            source: l.from,
-            target: l.to,
-            type: 'default',
-            className: `fm-edge group-link ${screenIds.has(l.from) ? 'kind-http screen-link' : 'kind-call'}`,
-            label: `${l.calls} ${l.calls === 1 ? 'call' : 'calls'}`,
-            labelBgPadding: [4, 2] as [number, number],
-            labelBgBorderRadius: 3,
-            markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: 'var(--fm-edge)' },
-            style: { strokeWidth: Math.min(1 + Math.log2(l.calls + 1), 5) },
-          })),
+          edges: [
+            ...allLinks.map((l) => ({
+              id: `${l.from}>${l.to}`,
+              source: l.from,
+              target: l.to,
+              type: 'default',
+              className: `fm-edge group-link ${screenIds.has(l.from) ? 'kind-http screen-link' : 'kind-call'}`,
+              label: `${l.calls} ${l.calls === 1 ? 'call' : 'calls'}`,
+              labelBgPadding: [4, 2] as [number, number],
+              labelBgBorderRadius: 3,
+              markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: 'var(--fm-edge)' },
+              style: { strokeWidth: Math.min(1 + Math.log2(l.calls + 1), 5) },
+            })),
+            // A group's reads and writes into a database's tables.
+            ...g.databaseLinks.map((l) => ({
+              id: `${l.from}>${l.to}`,
+              source: l.from,
+              target: l.to,
+              type: 'default',
+              className: 'fm-edge group-link kind-db-link',
+              label: accessLabel(l.reads, l.writes, l.calls),
+              labelBgPadding: [4, 2] as [number, number],
+              labelBgBorderRadius: 3,
+              markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: 'var(--fm-edge)' },
+              style: { strokeWidth: Math.min(1 + Math.log2(l.calls + 1), 5) },
+            })),
+          ],
+        };
+      } else if (view.kind === 'schema') {
+        // One database: its tables, foreign keys, and relations joined in code. No columns: links go any way.
+        const graph = await request('map.getGraph', { databaseId: view.id });
+        const positions = await layoutBoxes(
+          graph.nodes.map((n) => ({ id: n.id, ...tableSize(n) })),
+          graph.edges.map((e) => ({ id: e.id, from: e.from, to: e.to })),
+          { between: 90, within: 36 },
+        );
+        next = {
+          mode: 'code',
+          graph,
+          hidden: 0,
+          edges: graph.edges,
+          nodes: graph.nodes.map(
+            (node): TableFlowNode => ({
+              id: node.id,
+              type: 'table',
+              position: { x: positions.get(node.id)?.x ?? 0, y: positions.get(node.id)?.y ?? 0 },
+              ...tableSize(node),
+              data: { node, emphasis: 'none' },
+            }),
+          ),
         };
       } else {
         let graph = await request('map.getGraph', {
@@ -289,10 +357,18 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       focusNode(selected);
       return;
     }
+    // A database's schema view shows its tables, not the database itself.
+    if (view?.kind === 'schema' && view.id === selected) return;
     if (laid.mode === 'groups') {
-      // Open the selected box's group.
+      // Open the selected box's group, or a database's schema.
       void request('node.get', { nodeId: selected }).then((d) => {
-        setView(d?.node.groupId ? { kind: 'group', id: d.node.groupId } : { kind: 'all' });
+        setView(
+          d?.node.database
+            ? { kind: 'schema', id: d.node.id }
+            : d?.node.groupId
+              ? { kind: 'group', id: d.node.groupId }
+              : { kind: 'all' },
+        );
       });
       return;
     }
@@ -305,7 +381,8 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     // Screens and components live in the Screens view; everything else in Everything.
     void request('node.get', { nodeId: selected }).then((d) => {
       const kind = d?.node.kind;
-      if (kind === 'screen' || kind === 'component' || kind === 'app') {
+      if (d?.node.database) setView({ kind: 'schema', id: d.node.id });
+      else if (kind === 'screen' || kind === 'component' || kind === 'app') {
         if (view?.kind !== 'screens') setView({ kind: 'screens' });
       } else if (view?.kind !== 'all') setView({ kind: 'all' });
       else if (!showAll) setShowAll(true);
@@ -333,7 +410,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       return laid.nodes.map((n): Node => (n.id === expanded ? grow(n) : { ...n, className: groupFlow.nodes.has(n.id) ? 'fm-lit' : 'fm-dim' }));
     }
     return laid.nodes.map((n) => {
-      const flowNode = { ...n, data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' } } as CodeFlowNode;
+      const flowNode = { ...n, data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' } } as
+        | CodeFlowNode
+        | TableFlowNode;
       return n.id === expanded ? grow(flowNode) : flowNode;
     });
   }, [laid, lit, selected, groupFlow, expanded, grow]);
@@ -427,6 +506,15 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
               ))}
             </optgroup>
           )}
+          {databases.length > 0 && (
+            <optgroup label="Databases (schema from code)">
+              {databases.map((d) => (
+                <option key={d.id} value={`schema:${d.id}`}>
+                  {d.name} · {d.tables} {d.tables === 1 ? 'table' : 'tables'}
+                </option>
+              ))}
+            </optgroup>
+          )}
           {routes.length > 0 && (
             <optgroup label="Routes">
               {routes.map((r) => (
@@ -471,7 +559,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
                 ? laid.overview.screens.length
                   ? `${formatNumber(laid.overview.screens.length)} screens · ${formatNumber(laid.overview.groups.length)} groups · click a box to see what it connects to, again to open it`
                   : `${formatNumber(laid.nodes.length)} groups · click a group to see what it connects to, again to open it`
-                : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows · click a box to see what it connects to, again to zoom in`}
+                : laid.graph.schemaView
+                  ? `${formatNumber(laid.nodes.length)} tables · read from the models in the code, not the live database · click a table again to see the code that uses it`
+                  : `${formatNumber(laid.nodes.length)} boxes · ${formatNumber(laid.edges.length)} arrows · click a box to see what it connects to, again to zoom in`}
           </span>
         )}
         <button className="secondary" onClick={() => void flow.fitView({ padding: 0.12, duration: 250 })} title="Fit the whole map in view">
@@ -522,7 +612,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             setView(zoom.view);
           }}
           onNodeDoubleClick={(_, n) => {
-            if (n.type === 'code') void request('node.openInEditor', { nodeId: n.id }).catch(() => undefined);
+            if (n.type === 'code' || n.type === 'table' || n.type === 'databaseBox') {
+              void request('node.openInEditor', { nodeId: n.id }).catch(() => undefined);
+            }
           }}
           onPaneClick={() => {
             setExpanded(null);
@@ -543,13 +635,15 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             nodeClassName={(n) =>
               n.type === 'featureGroup'
                 ? 'mini kind-group'
-                : n.type === 'screenBox'
+                : n.type === 'databaseBox' || n.type === 'table'
+                  ? 'mini kind-db'
+                  : n.type === 'screenBox'
                   ? `mini kind-${(n as ScreenBoxFlowNode).data.screen.kind}`
                   : `mini kind-${(n as CodeFlowNode).data.node.kind}`
             }
           />
         </ReactFlow>
-        {legend && <Legend frontend={screens.length > 0} />}
+        {legend && <Legend frontend={screens.length > 0} schema={databases.length > 0} />}
         {loading && !laid && <p className="muted map-message">Laying out the map…</p>}
       </div>
     </div>
@@ -565,6 +659,10 @@ function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge
   if (e.match === 'none' || e.match === 'unresolved') classes.push('missing');
   const isCall = e.kind === 'http' && e.match !== undefined;
   if (isCall && !e.label) classes.push('on-open');
+  // Schema view: a foreign key, or a relation joined in code with no foreign key (dashed).
+  const isReference = e.kind === 'references';
+  if (e.custom) classes.push('custom');
+  if (e.access) classes.push(`access-${e.access}`);
   const chainStep = routeView && e.kind !== 'call';
   const label = e.isBackEdge
     ? 'loops back'
@@ -572,16 +670,18 @@ function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge
       ? 'later'
       : isCall
         ? e.label ?? 'on open'
-        : e.kind === 'navigates'
+        : e.kind === 'navigates' || isReference
           ? e.label ?? undefined
-          : chainStep
-            ? String(e.seq)
-            : undefined;
+          : e.access
+            ? (e.access === 'read' ? 'reads' : 'writes')
+            : chainStep
+              ? String(e.seq)
+              : undefined;
   return {
     id: e.id,
     source: e.from,
     target: e.to,
-    type: e.isBackEdge || e.kind === 'navigates' ? 'default' : 'smoothstep',
+    type: e.isBackEdge || e.kind === 'navigates' || isReference ? 'default' : 'smoothstep',
     className: classes.join(' '),
     markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: 'var(--fm-edge)' },
     label,
@@ -589,6 +689,16 @@ function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge
     labelBgBorderRadius: 3,
     zIndex: emphasis === 'lit' ? 1 : 0,
   };
+}
+
+/** A Groups-view arrow into a database: "reads 4 · writes 2". */
+function accessLabel(reads: number, writes: number, calls: number): string {
+  const parts = [];
+  if (reads) parts.push(`reads ${reads}`);
+  if (writes) parts.push(`writes ${writes}`);
+  const other = calls - reads - writes;
+  if (other > 0) parts.push(`${other} other`);
+  return parts.join(' · ') || `${calls} ${calls === 1 ? 'call' : 'calls'}`;
 }
 
 /**
@@ -695,7 +805,7 @@ function Search() {
   );
 }
 
-function Legend({ frontend }: { frontend: boolean }) {
+function Legend({ frontend, schema }: { frontend: boolean; schema: boolean }) {
   const kinds = ['route', 'middleware', 'dependency', 'function', 'db', 'external'] as const;
   const frontendKinds = ['screen', 'component', 'app', 'missing'] as const;
   return (
@@ -753,6 +863,25 @@ function Legend({ frontend }: { frontend: boolean }) {
           Loops back (cycle)
         </div>
       </div>
+      {schema && (
+        <div className="legend-section">
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line" /></svg>
+            “reads” / “writes”: what a call does to a table
+          </div>
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line references" /></svg>
+            Foreign key (schema view), labelled with its column
+          </div>
+          <div className="legend-row">
+            <svg width="34" height="10"><line x1="0" y1="5" x2="34" y2="5" className="legend-line custom" /></svg>
+            Linked in code, no foreign key in the database
+          </div>
+          <div className="muted">
+            🔑 primary key · ↗ foreign key · ? optional · tables and columns are read from the models in the code, not the live database
+          </div>
+        </div>
+      )}
       <div className="legend-section muted">
         <div>
           <span className="fm-badge cycle">⟲</span> in a cycle · <span className="fm-badge unresolved">{'{?}'}</span> path not fully resolved ·{' '}

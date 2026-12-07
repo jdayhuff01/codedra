@@ -1,8 +1,8 @@
 // Source-file languages the indexer recognises. Only files with a known extension are recorded;
 // everything else (images, JSON, docs) is not code and is ignored silently.
 
-/** Languages tree-sitter parses in Phase 1. */
-export const PARSER_LANGUAGES: ReadonlySet<string> = new Set(['javascript', 'typescript', 'python']);
+/** Languages FlowMap reads in Phase 1: tree-sitter for code, a small reader for Prisma schema files. */
+export const PARSER_LANGUAGES: ReadonlySet<string> = new Set(['javascript', 'typescript', 'python', 'prisma']);
 
 const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
   '.js': 'javascript',
@@ -14,6 +14,7 @@ const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
   '.cts': 'typescript',
   '.tsx': 'typescript',
   '.py': 'python',
+  '.prisma': 'prisma',
   '.go': 'go',
   '.java': 'java',
   '.kt': 'kotlin',

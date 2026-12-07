@@ -81,6 +81,8 @@ export interface GraphEdge {
   isBackEdge?: boolean;
   /** `navigates` edges: what starts the navigation. */
   trigger?: Trigger | null;
+  /** Calls into a database: whether they read or write it (Database Schema plan). */
+  access?: 'read' | 'write' | null;
 }
 
 export interface GraphUnresolved {

@@ -38,7 +38,7 @@ async function scan(): Promise<ApplyMapResult> {
     graph: map.graph,
     sccOf: map.analysis.sccOf,
     flows: map.flows,
-    parsedPaths: map.parsed.map((f) => f.path),
+    parsedPaths: [...map.parsed.map((f) => f.path), ...map.schemaFiles],
     parseErrors: map.parseErrors,
   });
   store.deleteFiles(removedIds);
