@@ -5,11 +5,11 @@
 import type { LlmStore, SchemaTableTarget } from '../store/llmStore';
 import { LlmCancelledError, LlmFatalError, type LlmClient } from './client';
 
-const TABLE_SYSTEM = `You describe one database table for FlowMap, a code map that shows developers how their app works. Readers understand software but haven't read this code.
+const TABLE_SYSTEM = `You describe one database table for Codedra, a code map that shows developers how their app works. Readers understand software but haven't read this code.
 
 Write 1-3 plain sentences: what one row of this table stands for in the app (use the app's own terms from the brief), the columns that matter most, and how it links to other tables (e.g. "each comment belongs to a review and a user, and can reply to another comment"). Mention which parts of the app write it if that's useful. Don't list every column, don't repeat the types, and don't start with "This table".`;
 
-const DATABASE_SYSTEM = `You summarise an app's database for FlowMap, a code map that shows developers how their app works. Write 2-3 plain sentences on what the app keeps in it, grouping the tables by what they're for (e.g. "music catalogue", "reviews and comments", "accounts and follows"). Use the app's terms from the brief. Don't list every table.`;
+const DATABASE_SYSTEM = `You summarise an app's database for Codedra, a code map that shows developers how their app works. Write 2-3 plain sentences on what the app keeps in it, grouping the tables by what they're for (e.g. "music catalogue", "reviews and comments", "accounts and follows"). Use the app's terms from the brief. Don't list every table.`;
 
 const SCHEMA = { type: 'object', additionalProperties: false, required: ['description'], properties: { description: { type: 'string' } } };
 

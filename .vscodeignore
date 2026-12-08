@@ -1,7 +1,14 @@
 **
 !dist/**
 !node_modules/node-sqlite3-wasm/**
-!node_modules/web-tree-sitter/**
+!node_modules/web-tree-sitter/package.json
+!node_modules/web-tree-sitter/LICENSE
+!node_modules/web-tree-sitter/web-tree-sitter.cjs
+!node_modules/web-tree-sitter/web-tree-sitter.js
+!node_modules/web-tree-sitter/web-tree-sitter.wasm
 !package.json
+!README.md
+!CHANGELOG.md
 !LICENSE
+!THIRD_PARTY_NOTICES.md
 !media/**

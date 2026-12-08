@@ -14,7 +14,7 @@ afterAll(() => {
 });
 
 async function mapOf(files: Record<string, string>): Promise<ParserMap> {
-  const root = mkdtempSync(path.join(tmpdir(), 'flowmap-objects-'));
+  const root = mkdtempSync(path.join(tmpdir(), 'codedra-objects-'));
   dirs.push(root);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(root, rel)), { recursive: true });

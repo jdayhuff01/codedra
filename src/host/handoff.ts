@@ -1,5 +1,5 @@
 // HandoffService (spec §4, screen 7): turns a change request on a box or route into a context package
-// for a coding agent, saves it to .flowmap/handoffs/, and records it. The extension then opens Claude
+// for a coding agent, saves it to .codedra/handoffs/, and records it. The extension then opens Claude
 // Code in a terminal pointed at the file, or copies the package to the clipboard.
 //
 // What goes in (focused, so the agent starts in the right place and reads more itself if needed):
@@ -17,7 +17,7 @@ import { readSnippet } from './source';
 import type { MapReader } from './store/mapReader';
 import { now } from './store/store';
 
-export const HANDOFF_DIR = '.flowmap/handoffs';
+export const HANDOFF_DIR = '.codedra/handoffs';
 
 const MAX_TARGET_LINES = 200;
 const MAX_CALLEE_LINES = 120;
@@ -47,7 +47,7 @@ export async function buildHandoff(reader: MapReader, root: string, targetId: st
 
   parts.push(`# Change request: ${firstLine(request)}`);
   parts.push(
-    `Prepared by FlowMap from its map of this codebase (${new Date().toISOString().slice(0, 10)}). The map is built from the code, but read the files to confirm before you change anything.`,
+    `Prepared by Codedra from its map of this codebase (${new Date().toISOString().slice(0, 10)}). The map is built from the code, but read the files to confirm before you change anything.`,
   );
   parts.push(`## The request\n\n${request}`);
 
@@ -115,7 +115,7 @@ export async function buildHandoff(reader: MapReader, root: string, targetId: st
 
   // App brief excerpt.
   const brief = await briefExcerpt(root);
-  if (brief) parts.push(`## About the app (from FlowMap's app brief)\n\n${brief}`);
+  if (brief) parts.push(`## About the app (from Codedra's app brief)\n\n${brief}`);
 
   parts.push(
     [
@@ -123,7 +123,7 @@ export async function buildHandoff(reader: MapReader, root: string, targetId: st
       '',
       '- Keep the change focused on the request. If it needs changes elsewhere (callers, tests), say so and make them.',
       '- The code above was read from disk when this was prepared; the files are the source of truth.',
-      '- FlowMap updates its map when files are saved, so there is no need to edit anything under `.flowmap/`.',
+      '- Codedra updates its map when files are saved, so there is no need to edit anything under `.codedra/`.',
     ].join('\n'),
   );
 
@@ -142,7 +142,7 @@ async function buildFrontendHandoff(reader: MapReader, root: string, detail: Nod
   const kindName = n.kind === 'screen' ? 'screen' : n.kind === 'component' ? 'component' : 'App-wide code';
   const parts: string[] = [
     `# Change request: ${firstLine(request)}`,
-    `Prepared by FlowMap from its map of this codebase (${new Date().toISOString().slice(0, 10)}). The map is built from the code, but read the files to confirm before you change anything.`,
+    `Prepared by Codedra from its map of this codebase (${new Date().toISOString().slice(0, 10)}). The map is built from the code, but read the files to confirm before you change anything.`,
     `## The request\n\n${request}`,
   ];
 
@@ -213,14 +213,14 @@ async function buildFrontendHandoff(reader: MapReader, root: string, detail: Nod
   }
 
   const brief = await briefExcerpt(root);
-  if (brief) parts.push(`## About the app (from FlowMap's app brief)\n\n${brief}`);
+  if (brief) parts.push(`## About the app (from Codedra's app brief)\n\n${brief}`);
   parts.push(
     [
       '## Notes',
       '',
       '- Keep the change focused on the request. If it needs the backend to change too, change both ends and keep the request and response shapes in step.',
       '- The code above was read from disk when this was prepared; the files are the source of truth.',
-      '- FlowMap updates its map when files are saved, so there is no need to edit anything under `.flowmap/`.',
+      '- Codedra updates its map when files are saved, so there is no need to edit anything under `.codedra/`.',
     ].join('\n'),
   );
   return { markdown: `${parts.join('\n\n')}\n`, targetType: 'node', title: n.name };
@@ -305,7 +305,7 @@ function callersList(reader: MapReader, detail: NodeDetail): string {
     .join('\n');
 }
 
-/** The useful sections of .flowmap/app-brief.md (or its start, if it was rewritten freely). */
+/** The useful sections of .codedra/app-brief.md (or its start, if it was rewritten freely). */
 async function briefExcerpt(root: string): Promise<string | null> {
   let text: string;
   try {
@@ -321,9 +321,9 @@ async function briefExcerpt(root: string): Promise<string | null> {
   return plain ? plain.slice(0, 3000) : null;
 }
 
-/** Hand-off packages stay local: make sure .flowmap/.gitignore lists them. */
+/** Hand-off packages stay local: make sure .codedra/.gitignore lists them. */
 async function ensureIgnored(root: string): Promise<void> {
-  const file = path.join(root, '.flowmap', '.gitignore');
+  const file = path.join(root, '.codedra', '.gitignore');
   let current = '';
   try {
     current = await fs.readFile(file, 'utf8');

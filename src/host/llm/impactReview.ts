@@ -10,7 +10,7 @@ import { numberedRange } from './code';
 const MAX_NEIGHBORS_PER_CALL = 40;
 const MAX_CODE_LINES = 200;
 
-const SYSTEM = `You keep FlowMap's descriptions of a codebase accurate after code changes. Some functions changed. You see their new code and current descriptions, and the descriptions of the functions around them (no code).
+const SYSTEM = `You keep Codedra's descriptions of a codebase accurate after code changes. Some functions changed. You see their new code and current descriptions, and the descriptions of the functions around them (no code).
 
 Your default answer is "keep". Say "rewrite" only when a current description is now factually wrong or misleading: it says the code does something it no longer does, or it misses a change in inputs, outputs, side effects (database writes, external calls, queued work), errors raised, or which databases or services are reached.
 

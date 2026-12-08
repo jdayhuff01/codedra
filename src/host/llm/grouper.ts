@@ -7,14 +7,14 @@ import { LlmCancelledError, LlmFatalError, type LlmClient } from './client';
 
 const LEFTOVER_BATCH = 150;
 
-const ROUTES_SYSTEM = `You sort the routes of an app into feature groups for FlowMap, a map of a codebase. Groups let someone read a big map one area at a time, so they should match how a user or product person thinks about the app (e.g. "Accounts and sign-in", "Reviews and comments"), not how the code is laid out.
+const ROUTES_SYSTEM = `You sort the routes of an app into feature groups for Codedra, a map of a codebase. Groups let someone read a big map one area at a time, so they should match how a user or product person thinks about the app (e.g. "Accounts and sign-in", "Reviews and comments"), not how the code is laid out.
 
 Rules:
 - Make between 3 and 12 groups, fewer for a small app. Every route goes in exactly one group.
 - Each group gets a short name (1-4 words) and a one-line description of what it covers.
 - If existing groups are listed, keep them: reuse their ref, and only change a name or move a route if it's clearly wrong. Put new routes into existing groups where they fit, and add a new group only for something genuinely new.`;
 
-const LEFTOVER_SYSTEM = `You place functions into the feature groups of an app, for FlowMap, a map of a codebase. These functions aren't reached from any route (they may be background jobs, scripts, commands, or code the framework calls directly). Put each one in the group it belongs to by purpose. Use "other" if none fits. You may add a new group only if several functions clearly share a purpose no existing group covers.`;
+const LEFTOVER_SYSTEM = `You place functions into the feature groups of an app, for Codedra, a map of a codebase. These functions aren't reached from any route (they may be background jobs, scripts, commands, or code the framework calls directly). Put each one in the group it belongs to by purpose. Use "other" if none fits. You may add a new group only if several functions clearly share a purpose no existing group covers.`;
 
 const ROUTES_SCHEMA = {
   type: 'object',

@@ -17,8 +17,8 @@ let reader: MapReader;
 let projectId: string;
 
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-view-'));
-  store = new Store(path.join(dir, 'flowmap.db'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-view-'));
+  store = new Store(path.join(dir, 'codedra.db'));
   projectId = store.getOrCreateProject(root, 'express-app').id;
   await scanInto(store, projectId, root, ['express']);
   reader = new MapReader(store.sql);

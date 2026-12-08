@@ -11,7 +11,7 @@ export interface FrontendApp {
   navigation: NavigationLibrary | null;
 }
 
-/** Navigation libraries whose screens FlowMap reads. Others fall back to suggested screens. */
+/** Navigation libraries whose screens Codedra reads. Others fall back to suggested screens. */
 export const SUPPORTED_NAVIGATION: readonly NavigationLibrary[] = ['react-navigation', 'react-router'];
 
 export async function detectFrontendApps(root: string, manifests: readonly string[]): Promise<FrontendApp[]> {

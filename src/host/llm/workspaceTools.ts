@@ -76,7 +76,7 @@ export class WorkspaceTools {
   }
 
   async readFile(file: string, startLine: number | null, endLine: number | null): Promise<string> {
-    if (SECRET_FILE.test(file)) return "Error: FlowMap doesn't read files that may contain secrets.";
+    if (SECRET_FILE.test(file)) return "Error: Codedra doesn't read files that may contain secrets.";
     const abs = this.resolve(file);
     if (!abs) return 'Error: that path is outside the workspace.';
     let text: string;

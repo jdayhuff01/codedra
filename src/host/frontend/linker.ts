@@ -321,7 +321,7 @@ export function linkFrontend(graph: ParserGraph, index: ProjectIndex, apps: read
     if (!s.names.includes(r.name)) s.names.push(r.name);
     screens.set(r.comp, s);
   }
-  // Apps whose navigation FlowMap can't read: suggest screens by name and folder.
+  // Apps whose navigation Codedra can't read: suggest screens by name and folder.
   for (const app of apps) {
     const appHasScreens = [...screens.keys()].some((k) => components.get(k)?.app === app);
     if (appHasScreens && app.navigation && SUPPORTED_NAVIGATION.includes(app.navigation)) continue;

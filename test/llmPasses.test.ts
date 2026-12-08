@@ -20,13 +20,13 @@ let store: Store;
 let project: ProjectRow;
 
 beforeEach(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-llm-'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-llm-'));
   root = path.join(dir, 'app');
   cpSync(path.join(FIXTURES, 'express-app'), root, { recursive: true });
   // Give the runtime prefix a default the gap fill can find evidence for.
   const app = path.join(root, 'src/app.ts');
   writeFileSync(app, readFileSync(app, 'utf8').replace('${process.env.API_VERSION}', "${process.env.API_VERSION ?? 'v1'}"));
-  store = new Store(path.join(dir, 'flowmap.db'));
+  store = new Store(path.join(dir, 'codedra.db'));
   project = store.getOrCreateProject(root, 'express-app');
   await scanInto(store, project.id, root, ['express']);
 });
@@ -87,7 +87,7 @@ function fakeClaude() {
         'tool_use',
       );
     }
-    if (system.startsWith('You are helping FlowMap complete')) {
+    if (system.startsWith('You are helping Codedra complete')) {
       calls.push({ kind: 'gap_fill', params });
       const line = readFileSync(path.join(root, 'src/app.ts'), 'utf8').split('\n').findIndex((l) => l.includes("?? 'v1'")) + 1;
       return json({
@@ -171,12 +171,12 @@ describe('LLM passes', () => {
     // Describing runs twice: new functions, then (after any impact review) whatever is still stale.
     expect(stages).toEqual(['brief', 'gap_fill', 'validating', 'analyzing', 'describing', 'describing', 'grouping']);
 
-    // App brief, written to .flowmap with the hand-off folder ignored.
+    // App brief, written to .codedra with the hand-off folder ignored.
     expect(result.briefGenerated).toBe(true);
-    const brief = readFileSync(path.join(root, '.flowmap/app-brief.md'), 'utf8');
+    const brief = readFileSync(path.join(root, '.codedra/app-brief.md'), 'utf8');
     expect(brief).toContain('# App brief: express-app');
     expect(brief).toContain('**Stripe**: card payments');
-    expect(readFileSync(path.join(root, '.flowmap/.gitignore'), 'utf8')).toBe('handoffs/\n');
+    expect(readFileSync(path.join(root, '.codedra/.gitignore'), 'utf8')).toBe('handoffs/\n');
     // The brief agent got its glob result back as a tool_result.
     const secondTurn = fake.calls.filter((c) => c.kind === 'brief')[1].params.messages[2];
     expect(JSON.stringify(secondTurn)).toContain('src/routes/orders.ts');
@@ -236,7 +236,7 @@ describe('LLM passes', () => {
   });
 
   it('keeps an edited brief and never overwrites it', async () => {
-    const briefPath = path.join(root, '.flowmap/app-brief.md');
+    const briefPath = path.join(root, '.codedra/app-brief.md');
     await run(fakeClaude()).promise;
     writeFileSync(briefPath, '# My own brief\nA shop.');
     const fake = fakeClaude();
@@ -285,5 +285,5 @@ describe('deriveFromRoutes', () => {
 });
 
 it('the test fixture has no brief before the passes run', () => {
-  expect(existsSync(path.join(FIXTURES, 'express-app/.flowmap'))).toBe(false);
+  expect(existsSync(path.join(FIXTURES, 'express-app/.codedra'))).toBe(false);
 });

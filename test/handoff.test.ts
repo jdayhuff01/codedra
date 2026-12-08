@@ -16,10 +16,10 @@ let reader: MapReader;
 const id = (name: string) => reader.graph(project.id, null).nodes.find((n) => n.name === name)!.id;
 
 beforeAll(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-handoff-'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-handoff-'));
   root = path.join(dir, 'app');
   cpSync(path.join(FIXTURES, 'express-app'), root, { recursive: true });
-  store = new Store(path.join(dir, 'flowmap.db'));
+  store = new Store(path.join(dir, 'codedra.db'));
   project = store.getOrCreateProject(root, 'express-app');
   await scanInto(store, project.id, root, ['express']);
   reader = new MapReader(store.sql);
@@ -29,11 +29,11 @@ beforeAll(async () => {
     `UPDATE nodes SET description = 'Creates an order: totals it, charges the card, saves it, then queues the confirmation email.',
        description_status = 'done', inputs_desc_json = '[{"name":"items","meaning":"what the customer is buying"}]' WHERE name = 'OrderService.createOrder'`,
   );
-  mkdirSync(path.join(root, '.flowmap'));
-  writeFileSync(path.join(root, '.flowmap/.gitignore'), 'cache/\n');
+  mkdirSync(path.join(root, '.codedra'));
+  writeFileSync(path.join(root, '.codedra/.gitignore'), 'cache/\n');
   writeFileSync(
-    path.join(root, '.flowmap/app-brief.md'),
-    '# App brief: shop\n\n<!-- Written by FlowMap -->\n\n## What it is\nA shop backend.\n\n## Domain terms\n- **charge**: a card payment\n\n## Open questions\n- Who knows\n',
+    path.join(root, '.codedra/app-brief.md'),
+    '# App brief: shop\n\n<!-- Written by Codedra -->\n\n## What it is\nA shop backend.\n\n## Domain terms\n- **charge**: a card payment\n\n## Open questions\n- Who knows\n',
   );
 });
 
@@ -66,7 +66,7 @@ describe('the context package', () => {
     expect(md).toContain('**What it is**\nA shop backend.');
     expect(md).toContain('**Domain terms**');
     expect(md).not.toContain('Open questions');
-    expect(md).not.toContain('Written by FlowMap -->');
+    expect(md).not.toContain('Written by Codedra -->');
   });
 
   it('for a route: its whole flow and its handler’s code', async () => {
@@ -91,9 +91,9 @@ describe('saving a hand-off', () => {
     const target = id('PaymentService.charge');
     const pkg = await buildHandoff(reader, root, target, 'Support refunds in euros!');
     const file = await saveHandoff(store.sql, project.id, root, target, 'Support refunds in euros!', pkg, 'claude_code');
-    expect(file).toMatch(/^\.flowmap\/handoffs\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-support-refunds-in-euros\.md$/);
+    expect(file).toMatch(/^\.codedra\/handoffs\/\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-support-refunds-in-euros\.md$/);
     expect(readFileSync(path.join(root, file), 'utf8')).toBe(pkg.markdown);
-    expect(readFileSync(path.join(root, '.flowmap/.gitignore'), 'utf8')).toBe('cache/\nhandoffs/\n');
+    expect(readFileSync(path.join(root, '.codedra/.gitignore'), 'utf8')).toBe('cache/\nhandoffs/\n');
     const row = store.sql.get('SELECT target_type, target_id, prompt, file_path, destination FROM handoffs') as Record<string, unknown>;
     expect(row).toEqual({ target_type: 'node', target_id: target, prompt: 'Support refunds in euros!', file_path: file, destination: 'claude_code' });
   });
@@ -102,8 +102,8 @@ describe('saving a hand-off', () => {
     expect(slug('Refund the card if saving fails! (urgent)')).toBe('refund-the-card-if-saving-fails-urgent');
     expect(slug('$(rm -rf /); `x` "y"')).toBe('rm-rf-x-y');
     expect(slug('???')).toBe('change');
-    const prompt = agentPrompt('.flowmap/handoffs/2026-12-01T10-00-00-fix.md');
-    expect(prompt).toContain('.flowmap/handoffs/2026-12-01T10-00-00-fix.md');
+    const prompt = agentPrompt('.codedra/handoffs/2026-12-01T10-00-00-fix.md');
+    expect(prompt).toContain('.codedra/handoffs/2026-12-01T10-00-00-fix.md');
     expect(prompt).not.toMatch(/["'`$\\]/);
   });
 });

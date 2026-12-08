@@ -31,7 +31,7 @@ function fakeClaude() {
   const transport: Transport = async (params) => {
     const system = Array.isArray(params.system) ? params.system[0].text : '';
     const text = textOf(params);
-    if (system.startsWith('You keep FlowMap')) {
+    if (system.startsWith('You keep Codedra')) {
       calls.push({ kind: 'review', text });
       const changedIds = [...text.matchAll(/^## (C\d+):/gm)].map((m) => m[1]);
       const neighbors = [...text.matchAll(/^(N\d+): (\S+)/gm)].map((m) => ({ id: m[1], name: m[2] }));
@@ -65,7 +65,7 @@ function fakeClaude() {
       calls.push({ kind: 'group_leftovers', text });
       return json({ new_groups: [], assignments: [] });
     }
-    if (system.startsWith('You are helping FlowMap complete')) {
+    if (system.startsWith('You are helping Codedra complete')) {
       calls.push({ kind: 'gap_fill', text });
       return json({ results: [] });
     }
@@ -99,10 +99,10 @@ const edit = (file: string, from: string | RegExp, to: string) => {
 };
 
 beforeEach(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-inc-'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-inc-'));
   root = path.join(dir, 'app');
   cpSync(path.join(FIXTURES, 'express-app'), root, { recursive: true });
-  store = new Store(path.join(dir, 'flowmap.db'));
+  store = new Store(path.join(dir, 'codedra.db'));
   project = store.getOrCreateProject(root, 'express-app');
   fake = fakeClaude();
   approvalLimit = null;
@@ -280,7 +280,7 @@ describe('the Update button (spec §5 typical cost)', () => {
   });
 
   it('keeps every description when the brief is edited, and uses the new brief for changed code only', async () => {
-    writeFileSync(path.join(root, '.flowmap/app-brief.md'), '# A different brief');
+    writeFileSync(path.join(root, '.codedra/app-brief.md'), '# A different brief');
     await updater.updateDescriptions();
     expect(fake.calls).toEqual([]);
     expect(new MapReader(store.sql).graph(project.id, null).nodes.filter((n) => n.descriptionStatus === 'stale')).toEqual([]);

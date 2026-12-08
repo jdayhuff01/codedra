@@ -21,7 +21,7 @@ import { FIXTURES, loadParsers, scanInto } from './helpers';
 
 const dirs: string[] = [];
 function workspace(backend: string, frontend: string, backendDir: string, frontendDir: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), 'flowmap-frontend-'));
+  const dir = mkdtempSync(path.join(tmpdir(), 'codedra-frontend-'));
   dirs.push(dir);
   const root = path.join(dir, 'repo');
   cpSync(path.join(FIXTURES, backend), path.join(root, backendDir), { recursive: true });
@@ -184,7 +184,7 @@ describe('stored, read back and described', () => {
   beforeAll(async () => {
     root = workspace('fastapi-app', 'react-native-app', 'backend', 'mobile');
     dir = path.dirname(root);
-    store = new Store(path.join(dir, 'flowmap.db'));
+    store = new Store(path.join(dir, 'codedra.db'));
     project = store.getOrCreateProject(root, 'repo');
     await scanInto(store, project.id, root, ['fastapi']);
     reader = new MapReader(store.sql);
@@ -328,7 +328,7 @@ describe('stored, read back and described', () => {
 
 describe('one package.json for server code and a React UI (a VS Code extension with a React panel)', () => {
   it('keeps the server side on the backend map, and only what the UI uses as frontend', async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'flowmap-mixed-'));
+    const dir = mkdtempSync(path.join(tmpdir(), 'codedra-mixed-'));
     dirs.push(dir);
     const put = (rel: string, text: string) => {
       mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -356,7 +356,7 @@ describe('one package.json for server code and a React UI (a VS Code extension w
 
 describe('migrations v4 and v5', () => {
   it('keeps every node and edge when the tables are rebuilt, and un-stales descriptions a brief edit marked', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'flowmap-migrate-'));
+    const dir = mkdtempSync(path.join(tmpdir(), 'codedra-migrate-'));
     dirs.push(dir);
     const file = path.join(dir, 'old.db');
     const old = new Store(file, MIGRATIONS.filter((m) => m.version <= 3));

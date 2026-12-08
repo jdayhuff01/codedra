@@ -104,7 +104,7 @@ describe('stored and read back', () => {
   let reader: MapReader;
   let projectId: string;
   beforeAll(async () => {
-    dir = mkdtempSync(path.join(tmpdir(), 'flowmap-messages-'));
+    dir = mkdtempSync(path.join(tmpdir(), 'codedra-messages-'));
     store = new Store(path.join(dir, 'db.sqlite'));
     projectId = store.getOrCreateProject(root, 'demo').id;
     await scanInto(store, projectId, root, []);

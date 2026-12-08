@@ -1,18 +1,18 @@
-# FlowMap
+# Codedra
 
 A VS Code extension that draws an interactive map of how your app works: the routes a backend answers, the functions each one runs, the databases and services they reach, and the screens in your frontend that call them. Every box carries a plain-English description, so you can stay connected to code that you, your team or an AI agent wrote.
 
-> Status: Phase 1, in development. Not yet published to the VS Code Marketplace; run it from source (see [Development](#development)).
+> **Preview.** Codedra is in early release: expect rough edges, and please report problems on the issue tracker.
 
 ## What it does
 
-- **Maps your code with a parser, not guesses.** Tree-sitter reads your source and FlowMap works out which function calls which, which routes exist, and the full path each request takes ("flows"). This part is free and runs on every save.
-- **Describes it in plain English.** With an Anthropic API key, FlowMap writes a short brief of the app, then a description of every function, route flow, screen and component. Only new or changed code is described again, so updates are cheap.
+- **Maps your code with a parser, not guesses.** Tree-sitter reads your source and Codedra works out which function calls which, which routes exist, and the full path each request takes ("flows"). This part is free and runs on every save.
+- **Describes it in plain English.** With an Anthropic API key, Codedra writes a short brief of the app, then a description of every function, route flow, screen and component. Only new or changed code is described again, so updates are cheap.
 - **Groups it into features.** Routes and the code behind them are sorted into named feature groups ("Reviews and comments", "Sign-in and accounts").
 - **Connects the frontend to the backend.** Screens and components become boxes, with an arrow for every backend call labelled with what triggers it ("on open", "Post comment") and the route (or message handler) that answers it.
 - **Shows your database schema.** Tables, columns and relations are read from your ORM models (never from the live database), and every arrow into a table says whether it reads or writes.
 - **Points out problems.** Calls to paths no route handles, routes no screen calls, unused frontend code, tables nothing uses, and cycles.
-- **Hands work to Claude Code.** From any box, write a change request; FlowMap packages the relevant code and flows and opens Claude Code on it.
+- **Hands work to Claude Code.** From any box, write a change request; Codedra packages the relevant code and flows and opens Claude Code on it.
 
 ## Supported frameworks
 
@@ -41,7 +41,7 @@ A VS Code extension that draws an interactive map of how your app works: the rou
 | **React Native** (including Expo) | Supported |
 | **React Navigation** | Supported: screens come from `Stack.Screen`, `Tab.Screen` and other navigators |
 | **React Router** | Supported: `<Route>`, `<Routes>`, `createBrowserRouter` and nested route objects |
-| Apps with no navigation library FlowMap can read | Screens are suggested by name (`*Screen`, `*Page`) or folder (`screens/`, `pages/`) |
+| Apps with no navigation library Codedra can read | Screens are suggested by name (`*Screen`, `*Page`) or folder (`screens/`, `pages/`) |
 | Next.js and Expo Router (screens from file names), Vue, Angular | Not yet |
 
 Backend calls are found when they use **`fetch`** or **`axios`**, directly or through your own helper functions (`api.get(...)`, `request(...)`). URLs built from template strings and base-URL constants are followed. The frontend and backend need to be in the same workspace.
@@ -54,7 +54,7 @@ For apps whose halves talk through messages instead of HTTP. VS Code extensions 
 |---|---|
 | Messages a webview panel sends to its extension (`acquireVsCodeApi().postMessage(...)`, directly or through your own helper such as `request('scan.start')`) | A backend call from the screen, labelled with its trigger, to the handler that answers it |
 | Handlers: a table keyed by message name (`{ 'scan.start': (p) => … }`), a `switch (msg.type)`, or `if (msg.type === '…')` on the extension side | An entry point with an **MSG** tag in the routes column, with its own flow |
-| Commands registered with `vscode.commands.registerCommand` | An entry point with a **CMD** tag, named by its title from `package.json` ("FlowMap: Rescan") |
+| Commands registered with `vscode.commands.registerCommand` | An entry point with a **CMD** tag, named by its title from `package.json` ("Codedra: Rescan") |
 | Messages the extension sends back that a screen listens for | Listed in the Inspector under **Listens for** |
 | A separate panel or sidebar view with its own root component | A screen of its own |
 
@@ -64,7 +64,7 @@ Electron, browser extensions, Socket.IO and web workers are planned next.
 
 ### Database schema
 
-FlowMap reads the schema from your models, so it needs no connection string and never touches the database. The map labels it "schema from code": it's what the code declares, which can differ from production if a migration hasn't run.
+Codedra reads the schema from your models, so it needs no connection string and never touches the database. The map labels it "schema from code": it's what the code declares, which can differ from production if a migration hasn't run.
 
 | ORM | Read from |
 |---|---|
@@ -87,10 +87,16 @@ Calls to these show up as their own boxes at the end of a flow:
 | Queues and messaging | Bull, BullMQ, Kafka, RabbitMQ |
 | Outbound HTTP from the backend | axios, node-fetch, got, undici, httpx, requests, aiohttp |
 
+## Requirements
+
+- VS Code 1.90 or later.
+- An [Anthropic API key](https://console.anthropic.com/) for descriptions, the app brief and feature groups. Without one, Codedra still draws the full map from the parser, with no descriptions.
+- [Claude Code](https://docs.anthropic.com/en/docs/claude-code) for "Ask for a change" (optional: without it, the request is copied to the clipboard for any coding agent).
+
 ## Using it
 
 1. Open your project in VS Code.
-2. Run **FlowMap: Open Map** (or click the FlowMap icon in the activity bar).
+2. Run **Codedra: Open Map** (or click the Codedra icon in the activity bar).
 3. Add an Anthropic API key when asked, or skip it to get the parser map only. Pick the models (Sonnet for the app brief, Haiku for descriptions by default).
 4. On the scan screen, check the detected frameworks and untick folders you don't want mapped, then start the scan.
 
@@ -100,25 +106,26 @@ On the map:
 - The **Inspector** in the sidebar shows the selected box: description, inputs and outputs, callers and callees, the flows it's part of, and its code.
 - Saving a file updates the map's structure straight away. **Update** describes what's new or changed; **Rescan** scans the whole workspace again.
 
-## The `.flowmap` folder
+## The `.codedra` folder
 
-FlowMap keeps a few files in your repo, meant to be committed and shared:
+Codedra keeps a few files in your repo, meant to be committed and shared:
 
 | File | What it's for |
 |---|---|
-| `.flowmap/app-brief.md` | The app brief: what the app is for, its parts and its vocabulary. Sent as background with every description. Edit it freely; FlowMap never overwrites it. Edits apply to code described afterwards. |
-| `.flowmap/.flowmapignore` | Files and folders to leave off the map, in `.gitignore` syntax (for example test apps, scripts or generated code). Saving it updates the map. |
-| `.flowmap/handoffs/` | Change requests sent to Claude Code. Git-ignored. |
+| `.codedra/app-brief.md` | The app brief: what the app is for, its parts and its vocabulary. Sent as background with every description. Edit it freely; Codedra never overwrites it. Edits apply to code described afterwards. |
+| `.codedra/.codedraignore` | Files and folders to leave off the map, in `.gitignore` syntax (for example test apps, scripts or generated code). Saving it updates the map. |
+| `.codedra/handoffs/` | Change requests sent to Claude Code. Git-ignored. |
 
 The map itself is stored in VS Code's workspace storage, not in your repo.
 
 ## Cost and privacy
 
 - The parser map costs nothing and never leaves your machine.
-- Descriptions use your own Anthropic API key, stored in VS Code's secret storage. Each function is described once, and again only when its code changes. Grouping is one call per scan for new routes.
+- Descriptions use your own Anthropic API key, stored in VS Code's secret storage. To write them, Codedra sends the code of each function (with its callers, callees and the app brief) to Anthropic's API, and nowhere else. Each function is described once, and again only when its code changes. Grouping is one call per scan for new routes.
 - Files that may hold secrets (`.env`, keys, certificates) are never read or sent.
+- Codedra collects no usage data.
 
-## Development
+## Building from source
 
 Requirements: Node.js 20+ and VS Code 1.90+.
 
@@ -139,6 +146,7 @@ Other scripts:
 | `npm run llm-smoke` | Checks the API connection with a few small calls (uses your API key). |
 | `npm run fetch-grammars` | Downloads the tree-sitter grammars into `grammars/`. |
 | `npm run package` | Builds a `.vsix` with `vsce`. |
+| `npm run notices` | Rewrites `THIRD_PARTY_NOTICES.md` from the licenses of the bundled packages. Run it after changing dependencies. |
 
 ### Layout
 
@@ -158,3 +166,7 @@ Other scripts:
 | `webview/src/` | The React UI: map, Inspector and setup screens |
 | `fixtures/` | Small Express, FastAPI, React Native, React and VS Code extension apps the tests scan |
 | `test/` | Tests |
+
+## License
+
+MIT, see [LICENSE](LICENSE). Codedra includes third-party software under its own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

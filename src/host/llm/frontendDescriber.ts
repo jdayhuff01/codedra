@@ -9,7 +9,7 @@ import { numberedRange } from './code';
 const MAX_LINES = { screen: 300, component: 200, app: 0 } as const;
 const CONCURRENCY_HINT = 4;
 
-const SYSTEM = `You describe one part of an app's frontend for FlowMap, a code map that shows developers how their app works. Write for a developer who is new to this code.
+const SYSTEM = `You describe one part of an app's frontend for Codedra, a code map that shows developers how their app works. Write for a developer who is new to this code.
 
 - "description": two or three plain sentences: what the user sees here and what they can do, and what it asks the backend for. No code names unless they help. Don't start with "This screen" or "This component"; start with what it shows.
 - "props": for a component, what each prop (input) means in plain English. Empty for screens and App-wide.

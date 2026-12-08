@@ -1,7 +1,7 @@
 {
   "name": "express-fixture",
   "private": true,
-  "description": "Test app for FlowMap's Express parser. Not meant to run; dependencies are never installed.",
+  "description": "Test app for Codedra's Express parser. Not meant to run; dependencies are never installed.",
   "dependencies": {
     "@prisma/client": "^5.0.0",
     "bull": "^4.0.0",

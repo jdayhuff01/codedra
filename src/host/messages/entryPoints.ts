@@ -21,7 +21,7 @@ const NAME_FIELDS = ['type', 'command', 'method', 'action'];
 
 export interface ExtensionCommand {
   id: string;
-  /** As shown in the command palette: `FlowMap: Rescan`. */
+  /** As shown in the command palette: `Codedra: Rescan`. */
   title: string;
   /** False when `contributes.menus.commandPalette` hides it. */
   palette: boolean;
@@ -39,7 +39,7 @@ export type NameShape =
   | { k: 'param'; fnKey: string; index: number }
   | { k: 'dynamic'; written: string };
 
-/** One place that sends a message with a name (or a name FlowMap couldn't work out). */
+/** One place that sends a message with a name (or a name Codedra couldn't work out). */
 export interface MessageSend {
   file: string;
   /** Node key of the function the call is in. */

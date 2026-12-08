@@ -1,5 +1,5 @@
 {
   // Opens this repo in the Extension Development Host. VS Code won't open the same folder in two
-  // windows, but a workspace file counts as a different workspace. Used by "Run FlowMap (this repo)".
+  // windows, but a workspace file counts as a different workspace. Used by "Run Codedra (this repo)".
   "folders": [{ "path": ".." }]
 }

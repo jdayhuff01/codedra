@@ -38,7 +38,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   if (node.source === 'llm_inferred') badges.push({ text: 'inferred', title: 'Found by the AI, checked against the code', cls: 'inferred' });
   if (node.unused) badges.push({ text: 'unused', title: 'No screen shows or uses this', cls: 'unused' });
   if (node.table?.unused) badges.push({ text: 'unused', title: 'No code on the map reads or writes this table', cls: 'unused' });
-  if (node.suggested) badges.push({ text: 'suggested', title: "Picked as a screen by its name or folder: FlowMap couldn't read this app's navigation", cls: 'inferred' });
+  if (node.suggested) badges.push({ text: 'suggested', title: "Picked as a screen by its name or folder: Codedra couldn't read this app's navigation", cls: 'inferred' });
   if (node.kind === 'component' && (node.usedOnScreens ?? 0) > 1) {
     badges.push({ text: `${node.usedOnScreens} screens`, title: `Shown on ${node.usedOnScreens} screens`, cls: 'shared' });
   }
@@ -60,7 +60,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
             {KIND_TAG[node.kind]}
           </span>
         )}
-        {/* A command shows its palette title ("FlowMap: Rescan"); its ID is in the tooltip. */}
+        {/* A command shows its palette title ("Codedra: Rescan"); its ID is in the tooltip. */}
         <span className="fm-name" title={node.httpMethod === 'CMD' ? node.routePath ?? undefined : undefined}>
           {node.kind === 'route' ? (node.httpMethod === 'CMD' ? node.name : node.routePath) : node.name}
         </span>

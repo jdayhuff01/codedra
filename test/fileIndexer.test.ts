@@ -16,7 +16,7 @@ const paths = async (exclude: string[] = []) =>
   (await indexWorkspace({ root, exclude })).files.map((f) => f.path).sort();
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), 'flowmap-index-'));
+  root = mkdtempSync(path.join(tmpdir(), 'codedra-index-'));
 });
 
 afterEach(() => {
@@ -38,7 +38,7 @@ describe('indexWorkspace', () => {
     write('.venv/lib/site.py');
     write('backend/__pycache__/x.py');
     write('dist/bundle.js');
-    write('.flowmap/handoffs/x.ts');
+    write('.codedra/handoffs/x.ts');
     expect(await paths()).toEqual(['src/app.ts']);
   });
 
@@ -54,8 +54,8 @@ describe('indexWorkspace', () => {
     expect(await paths()).toEqual(['backend/main.py', 'scratch.py', 'src/app.ts']);
   });
 
-  it('leaves out what .flowmap/.flowmapignore lists, relative to the workspace root', async () => {
-    write('.flowmap/.flowmapignore', '# test apps\nfixtures/\n/scripts/\n*.stories.tsx\n!keep.stories.tsx\n');
+  it('leaves out what .codedra/.codedraignore lists, relative to the workspace root', async () => {
+    write('.codedra/.codedraignore', '# test apps\nfixtures/\n/scripts/\n*.stories.tsx\n!keep.stories.tsx\n');
     write('src/app.ts');
     write('src/Button.stories.tsx');
     write('src/keep.stories.tsx');

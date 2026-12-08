@@ -1,5 +1,5 @@
 // FileIndexer (spec §4): walks the workspace, respects .gitignore files (including nested ones),
-// the default excludes, .flowmap/.flowmapignore and the user's excludes, then hashes and measures
+// the default excludes, .codedra/.codedraignore and the user's excludes, then hashes and measures
 // every source file.
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -27,7 +27,7 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   'coverage/',
   '.idea/',
   '.vscode/',
-  '.flowmap/',
+  '.codedra/',
 ];
 
 /**
@@ -91,7 +91,7 @@ export async function indexWorkspace(options: IndexOptions): Promise<IndexResult
   const rootMatcher = ignore()
     .add([...DEFAULT_EXCLUDES])
     .add([...(options.exclude ?? [])])
-    .add(await readFlowmapIgnore(root));
+    .add(await readCodedraIgnore(root));
   const rootLayers: IgnoreLayer[] = [{ base: '', matcher: rootMatcher }];
 
   const isIgnored = (layers: IgnoreLayer[], relPath: string, isDir: boolean): boolean => {
@@ -143,13 +143,13 @@ export async function indexWorkspace(options: IndexOptions): Promise<IndexResult
 
 /**
  * The project's own list of files and folders to leave off the map, in gitignore syntax, relative to
- * the workspace root. Kept in .flowmap/ so it can be committed and shared with the team.
+ * the workspace root. Kept in .codedra/ so it can be committed and shared with the team.
  */
-export const FLOWMAP_IGNORE_PATH = '.flowmap/.flowmapignore';
+export const CODEDRA_IGNORE_PATH = '.codedra/.codedraignore';
 
-async function readFlowmapIgnore(root: string): Promise<string> {
+async function readCodedraIgnore(root: string): Promise<string> {
   try {
-    return await fs.readFile(path.join(root, FLOWMAP_IGNORE_PATH), 'utf8');
+    return await fs.readFile(path.join(root, CODEDRA_IGNORE_PATH), 'utf8');
   } catch {
     return '';
   }

@@ -27,7 +27,7 @@ export interface SchemaRelation {
   name: string;
   /** The model or table name it points at, as written (`Review`). */
   target: string;
-  /** Resolved to a table on the map (its symbol key), or null if FlowMap couldn't find it. */
+  /** Resolved to a table on the map (its symbol key), or null if Codedra couldn't find it. */
   targetKey: string | null;
   /** From this table's point of view: one Review, many Comments. Null if the code doesn't say. */
   cardinality: 'one' | 'many' | null;

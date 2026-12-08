@@ -21,7 +21,7 @@ export const MIGRATIONS: readonly Migration[] = [
         name                     TEXT NOT NULL,
         detected_languages_json  TEXT NOT NULL DEFAULT '[]',
         detected_frameworks_json TEXT NOT NULL DEFAULT '[]',
-        app_brief_path           TEXT NOT NULL DEFAULT '.flowmap/app-brief.md',
+        app_brief_path           TEXT NOT NULL DEFAULT '.codedra/app-brief.md',
         app_brief_hash           TEXT,
         last_scan_id             TEXT REFERENCES scans(id) ON DELETE SET NULL,
         created_at               TEXT NOT NULL,

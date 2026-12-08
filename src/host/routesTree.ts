@@ -1,4 +1,4 @@
-// Screen 8: Routes list, a native tree view in the FlowMap sidebar. Routes grouped by feature group
+// Screen 8: Routes list, a native tree view in the Codedra sidebar. Routes grouped by feature group
 // (by file until grouping has run), with step counts and a stale marker. Clicking one traces its flow.
 import * as vscode from 'vscode';
 import type { FeatureGroup, RouteSummary, ScreenSummary } from '../shared/protocol';
@@ -25,7 +25,7 @@ export interface RoutesData {
 const SCREENS_KEY = '(screens)';
 
 export class RoutesTreeProvider implements vscode.TreeDataProvider<Item> {
-  static readonly viewId = 'flowmap.routes';
+  static readonly viewId = 'codedra.routes';
   private readonly changed = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.changed.event;
   private headers: Header[] = [];
@@ -95,7 +95,7 @@ export class RoutesTreeProvider implements vscode.TreeDataProvider<Item> {
         .join(' · ');
       item.iconPath = new vscode.ThemeIcon(s.stale ? 'warning' : 'window');
       item.tooltip = `${s.name}${s.filePath ? `\n${s.filePath}` : ''}\nClick to see this screen end to end on the map.`;
-      item.command = { command: 'flowmap.showScreen', title: 'Show on map', arguments: [s.id] };
+      item.command = { command: 'codedra.showScreen', title: 'Show on map', arguments: [s.id] };
       item.contextValue = 'screen';
       return item;
     }
@@ -107,7 +107,7 @@ export class RoutesTreeProvider implements vscode.TreeDataProvider<Item> {
       .join(' · ');
     item.iconPath = new vscode.ThemeIcon(r.stale ? 'warning' : 'symbol-event');
     item.tooltip = `${r.method} ${r.path}${r.filePath ? `\n${r.filePath}` : ''}\nClick to trace this route on the map.`;
-    item.command = { command: 'flowmap.showRoute', title: 'Show on map', arguments: [r.id] };
+    item.command = { command: 'codedra.showRoute', title: 'Show on map', arguments: [r.id] };
     item.contextValue = 'route';
     return item;
   }

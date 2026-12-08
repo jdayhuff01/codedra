@@ -17,7 +17,7 @@ export const usersApi = {
   me: () => request<{ id: string }>('/users/me'),
 };
 
-/** Built from a lookup at runtime: FlowMap can't tell which route it reaches. */
+/** Built from a lookup at runtime: Codedra can't tell which route it reaches. */
 export function endpointFor(kind: string): string {
   return ENDPOINTS[kind];
 }

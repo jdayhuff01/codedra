@@ -29,7 +29,7 @@ export interface UiActions {
   showDatabase(databaseId: string): void;
   /** Opens the map, centred on the current selection. */
   showMap(): void;
-  /** Opens .flowmap/app-brief.md in the editor. */
+  /** Opens .codedra/app-brief.md in the editor. */
   openBrief(): Promise<void>;
   /** The Update button: LLM on what's out of date only. */
   updateDescriptions(): void;

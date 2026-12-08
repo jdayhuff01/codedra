@@ -1,4 +1,4 @@
-// LLMClient (spec §4): the one place FlowMap calls Claude. Sets the request shape for the current
+// LLMClient (spec §4): the one place Codedra calls Claude. Sets the request shape for the current
 // models, limits how many calls run at once, handles refusals and truncation, and logs every call
 // (tokens and cost) to llm_calls. In Phase 2 the transport points at our gateway instead.
 import Anthropic from '@anthropic-ai/sdk';
@@ -139,7 +139,7 @@ export class LlmClient {
 
   private classify(err: unknown, signal?: AbortSignal): Error {
     if (signal?.aborted || err instanceof Anthropic.APIUserAbortError) return new LlmCancelledError();
-    if (err instanceof Anthropic.AuthenticationError) return new LlmFatalError('The Anthropic API key was rejected. Check it in FlowMap: Set Anthropic API Key.');
+    if (err instanceof Anthropic.AuthenticationError) return new LlmFatalError('The Anthropic API key was rejected. Check it in Codedra: Set Anthropic API Key.');
     if (err instanceof Anthropic.PermissionDeniedError) return new LlmFatalError(`This API key can't use the model: ${err.message}`);
     if (err instanceof Anthropic.NotFoundError) return new LlmFatalError(`Model not found: ${err.message}`);
     if (err instanceof Anthropic.BadRequestError && /credit balance/i.test(err.message)) {

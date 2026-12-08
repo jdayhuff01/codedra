@@ -28,7 +28,7 @@ describe('pythonManifestMentions', () => {
 
 describe('detectFrameworks', () => {
   it('detects Django from manage.py when there is no requirements file', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'flowmap-fw-'));
+    const root = mkdtempSync(path.join(tmpdir(), 'codedra-fw-'));
     try {
       mkdirSync(path.join(root, 'site'));
       writeFileSync(

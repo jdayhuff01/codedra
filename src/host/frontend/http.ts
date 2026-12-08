@@ -16,7 +16,7 @@ export type UrlShape =
   | { k: 'path'; pattern: string; written: string }
   /** The URL starts with one of the enclosing function's parameters: the function is a wrapper. */
   | { k: 'param'; index: number }
-  /** Built somewhere FlowMap can't follow. */
+  /** Built somewhere Codedra can't follow. */
   | { k: 'dynamic'; written: string };
 
 const BASE_NAME = /(base|url|host|api|server|endpoint|origin|domain|backend)/i;

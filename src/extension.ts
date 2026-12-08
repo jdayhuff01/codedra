@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import type { DescriptionsState, EventMap, EventType, ScanStage, Screen } from './shared/protocol';
 import { agentPrompt, buildHandoff, saveHandoff } from './host/handoff';
 import { InspectorViewProvider } from './host/inspectorView';
-import { FlowMapPanel, type ShowOptions } from './host/panel';
+import { CodedraPanel, type ShowOptions } from './host/panel';
 import { Parsers } from './host/parser/treeSitter';
 import type { DefinitionLookup } from './host/resolve/callResolver';
 import { RoutesTreeProvider } from './host/routesTree';
@@ -16,8 +16,9 @@ import { IncrementalUpdater } from './host/scan/incremental';
 import type { ParseCache } from './host/scan/parserMap';
 import { ScanService } from './host/scan/scanService';
 import { SettingsService } from './host/settings';
-import { FlowMapStatusBar } from './host/statusBar';
-import { FLOWMAP_IGNORE_PATH } from './host/indexer/fileIndexer';
+import { CodedraStatusBar } from './host/statusBar';
+import { CODEDRA_IGNORE_PATH } from './host/indexer/fileIndexer';
+import { moveLegacyFolder } from './host/legacyFolder';
 import { BRIEF_PATH } from './host/llm/briefAgent';
 import { LlmClient } from './host/llm/client';
 import { LlmStore } from './host/store/llmStore';
@@ -25,15 +26,19 @@ import { MapReader } from './host/store/mapReader';
 import { Store } from './host/store/store';
 import { broadcast } from './host/webviews';
 
-const LAST_EXCLUDE_KEY = 'flowmap.lastExclude';
-const DB_FILE = 'flowmap.db';
+const LAST_EXCLUDE_KEY = 'codedra.lastExclude';
+const DB_FILE = 'codedra.db';
 
 let workspace: WorkspaceServices | null = null;
 let parsers: Promise<Parsers> | null = null;
 
 export function activate(context: vscode.ExtensionContext): void {
+  // Projects mapped when Codedra was called FlowMap: carry their `.flowmap/` folder over.
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    if (folder.uri.scheme === 'file') moveLegacyFolder(folder.uri.fsPath);
+  }
   const settings = new SettingsService(context.secrets);
-  const statusBar = new FlowMapStatusBar();
+  const statusBar = new CodedraStatusBar();
   let selection: string | null = null;
   let scanning = false;
   let updating = false;
@@ -45,7 +50,7 @@ export function activate(context: vscode.ExtensionContext): void {
     excludes: () => context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, []),
     confirm: async (count) => {
       const choice = await vscode.window.showInformationMessage(
-        `FlowMap: ${count} descriptions need updating after your changes (your limit is ${settings.approvalLimit()}). Update them now?`,
+        `Codedra: ${count} descriptions need updating after your changes (your limit is ${settings.approvalLimit()}). Update them now?`,
         'Update',
         'Not now',
       );
@@ -56,7 +61,7 @@ export function activate(context: vscode.ExtensionContext): void {
       refreshStatus();
     },
     onUpdaterError: (err) => {
-      void vscode.window.showWarningMessage(`FlowMap couldn't finish updating the map: ${err instanceof Error ? err.message : String(err)}`);
+      void vscode.window.showWarningMessage(`Codedra couldn't finish updating the map: ${err instanceof Error ? err.message : String(err)}`);
     },
     onUpdaterProgress: (stage, done, total) => {
       describing.detail = stageText(stage, done, total);
@@ -129,12 +134,12 @@ export function activate(context: vscode.ExtensionContext): void {
   const updateDescriptions = async (): Promise<void> => {
     const w = existingWs();
     if (!w || w.store.countNodes(w.project.id) === 0) {
-      void vscode.window.showInformationMessage('FlowMap: there is no map yet. Scan the workspace first.');
+      void vscode.window.showInformationMessage('Codedra: there is no map yet. Scan the workspace first.');
       return;
     }
     if (describing.running || scanning) return;
     if (!(await settings.getApiKey())) {
-      const choice = await vscode.window.showInformationMessage('FlowMap: descriptions need an Anthropic API key.', 'Set API key');
+      const choice = await vscode.window.showInformationMessage('Codedra: descriptions need an Anthropic API key.', 'Set API key');
       if (choice) show('setup');
       return;
     }
@@ -144,7 +149,7 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshStatus();
     try {
       await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: 'FlowMap: updating descriptions', cancellable: true },
+        { location: vscode.ProgressLocation.Notification, title: 'Codedra: updating descriptions', cancellable: true },
         async (progress, token) => {
           token.onCancellationRequested(() => w.updater.cancel());
           const report = setInterval(() => describing.detail && progress.report({ message: describing.detail }), 500);
@@ -157,7 +162,7 @@ export function activate(context: vscode.ExtensionContext): void {
               llm?.keptByReview ? `${llm.keptByReview} checked and still accurate` : '',
               llm?.flowsSummarized ? `${llm.flowsSummarized} flow summaries` : '',
             ].filter(Boolean);
-            void vscode.window.showInformationMessage(parts.length ? `FlowMap: ${parts.join(', ')}.` : 'FlowMap: everything was already up to date.');
+            void vscode.window.showInformationMessage(parts.length ? `Codedra: ${parts.join(', ')}.` : 'Codedra: everything was already up to date.');
           } finally {
             clearInterval(report);
           }
@@ -173,7 +178,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
   };
 
-  const show = (screen: Screen, options?: ShowOptions) => FlowMapPanel.show(context.extensionUri, router, screen, options);
+  const show = (screen: Screen, options?: ShowOptions) => CodedraPanel.show(context.extensionUri, router, screen, options);
 
   const ui: UiActions = {
     openInEditor: (nodeId) => openInEditor(requireWs(), nodeId),
@@ -208,7 +213,7 @@ export function activate(context: vscode.ExtensionContext): void {
       try {
         await vscode.window.showTextDocument(uri, { preview: false });
       } catch {
-        void vscode.window.showInformationMessage('FlowMap: there is no app brief yet. It is written during a scan when an API key is set.');
+        void vscode.window.showInformationMessage('Codedra: there is no app brief yet. It is written during a scan when an API key is set.');
       }
     },
     startScan: (exclude) => {
@@ -242,7 +247,7 @@ export function activate(context: vscode.ExtensionContext): void {
         await vscode.env.clipboard.writeText(pkg.markdown);
         void vscode.window
           .showInformationMessage(
-            `FlowMap: Claude Code isn't installed, so the request and its context were copied to the clipboard (also saved to ${filePath}). Paste it into your coding agent.`,
+            `Codedra: Claude Code isn't installed, so the request and its context were copied to the clipboard (also saved to ${filePath}). Paste it into your coding agent.`,
             'Open file',
           )
           .then((choice) => {
@@ -265,31 +270,31 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     routesView,
     vscode.window.registerWebviewViewProvider(InspectorViewProvider.viewId, inspector, { webviewOptions: { retainContextWhenHidden: true } }),
-    vscode.commands.registerCommand('flowmap.open', () => show(hasMap() ? 'map' : 'welcome')),
-    vscode.commands.registerCommand('flowmap.scan', async () => show((await settings.getApiKey()) ? 'preflight' : 'setup')),
-    vscode.commands.registerCommand('flowmap.rescan', () => {
+    vscode.commands.registerCommand('codedra.open', () => show(hasMap() ? 'map' : 'welcome')),
+    vscode.commands.registerCommand('codedra.scan', async () => show((await settings.getApiKey()) ? 'preflight' : 'setup')),
+    vscode.commands.registerCommand('codedra.rescan', () => {
       const scanId = ui.rescan();
       show('progress', { scanId });
     }),
-    vscode.commands.registerCommand('flowmap.cancelScan', () => {
+    vscode.commands.registerCommand('codedra.cancelScan', () => {
       const w = ws();
       const id = w?.scans.activeScanId;
       if (w && id) w.scans.cancel(id);
-      else void vscode.window.showInformationMessage('FlowMap: no scan is running.');
+      else void vscode.window.showInformationMessage('Codedra: no scan is running.');
     }),
-    vscode.commands.registerCommand('flowmap.setApiKey', () => show('setup')),
-    vscode.commands.registerCommand('flowmap.openAppBrief', () => ui.openBrief()),
-    vscode.commands.registerCommand('flowmap.refreshDescriptions', () => updateDescriptions()),
-    vscode.commands.registerCommand('flowmap.showRoute', (routeId: string) => ui.showRoute(routeId)),
-    vscode.commands.registerCommand('flowmap.showScreen', (screenId: string) => ui.showScreen(screenId)),
-    vscode.commands.registerCommand('flowmap.revealNode', () => {
+    vscode.commands.registerCommand('codedra.setApiKey', () => show('setup')),
+    vscode.commands.registerCommand('codedra.openAppBrief', () => ui.openBrief()),
+    vscode.commands.registerCommand('codedra.refreshDescriptions', () => updateDescriptions()),
+    vscode.commands.registerCommand('codedra.showRoute', (routeId: string) => ui.showRoute(routeId)),
+    vscode.commands.registerCommand('codedra.showScreen', (screenId: string) => ui.showScreen(screenId)),
+    vscode.commands.registerCommand('codedra.revealNode', () => {
       const w = requireWs();
       const editor = vscode.window.activeTextEditor;
       if (!editor) return;
       const rel = path.relative(w.project.rootPath, editor.document.uri.fsPath).split(path.sep).join('/');
       const nodeId = w.reader.nodeAt(w.project.id, rel, editor.selection.active.line + 1);
       if (!nodeId) {
-        void vscode.window.showInformationMessage("FlowMap: nothing here is on the map. If you've just written it, rescan.");
+        void vscode.window.showInformationMessage("Codedra: nothing here is on the map. If you've just written it, rescan.");
         return;
       }
       show('map');
@@ -309,8 +314,8 @@ export function activate(context: vscode.ExtensionContext): void {
     const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py,prisma}'));
     // Editing the app brief needs no watcher: the next description run reads it, and descriptions
     // already written are kept.
-    // Editing .flowmap/.flowmapignore drops newly ignored files from the map and adds back the rest.
-    const ignoreFile = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, FLOWMAP_IGNORE_PATH));
+    // Editing .codedra/.codedraignore drops newly ignored files from the map and adds back the rest.
+    const ignoreFile = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, CODEDRA_IGNORE_PATH));
     const onIgnore = () => existingWs()?.updater.notify();
     context.subscriptions.push(
       sources,
@@ -346,7 +351,7 @@ function claudeAvailable(): Promise<boolean> {
 }
 
 /** Paths whose changes never affect the map. */
-const IGNORED_PATH = /\/(node_modules|\.git|\.venv|venv|__pycache__|site-packages|dist|build|out|\.next|\.nuxt|\.expo|coverage|\.flowmap)\//;
+const IGNORED_PATH = /\/(node_modules|\.git|\.venv|venv|__pycache__|site-packages|dist|build|out|\.next|\.nuxt|\.expo|coverage|\.codedra)\//;
 
 interface WorkspaceHooks {
   emit: <T extends EventType>(type: T, payload: EventMap[T]) => void;

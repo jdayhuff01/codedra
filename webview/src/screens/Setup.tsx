@@ -64,7 +64,7 @@ export function Setup({ nav }: { nav: Nav }) {
       </button>
       <h1>API key and models</h1>
       <p className="muted">
-        FlowMap uses your own Anthropic API key. It's stored in VS Code's secret storage on this computer and
+        Codedra uses your own Anthropic API key. It's stored in VS Code's secret storage on this computer and
         never written to the project.
       </p>
 

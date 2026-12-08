@@ -1,5 +1,5 @@
 // Models offered in Setup. Shared by the host (defaults, validation) and the webview (dropdowns).
-// Keep in sync with the enum on flowmap.models.* in package.json.
+// Keep in sync with the enum on codedra.models.* in package.json.
 
 export interface ModelOption {
   id: string;

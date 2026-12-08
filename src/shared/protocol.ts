@@ -498,7 +498,7 @@ export interface RequestMap {
     result: MapGraph;
   };
   'map.getGroups': { payload: void; result: GroupsOverview };
-  /** Opens .flowmap/app-brief.md in the editor. */
+  /** Opens .codedra/app-brief.md in the editor. */
   'brief.open': { payload: void; result: void };
   /**
    * The Update button: runs the LLM on what's out of date only. Returns once it has started; progress
@@ -508,7 +508,7 @@ export interface RequestMap {
   'descriptions.getState': { payload: void; result: DescriptionsState };
   /** The context package a hand-off would send, for the preview (spec §3b). */
   'handoff.preview': { payload: { targetId: string; prompt: string }; result: HandoffPreview };
-  /** Saves the package to .flowmap/handoffs and sends it to Claude Code, or copies it to the clipboard. */
+  /** Saves the package to .codedra/handoffs and sends it to Claude Code, or copies it to the clipboard. */
   'handoff.send': { payload: { targetId: string; prompt: string }; result: HandoffSent };
   /** Where a hand-off would go: Claude Code in a terminal if `claude` is installed, else the clipboard. */
   'handoff.destination': { payload: void; result: { destination: 'claude_code' | 'clipboard' } };

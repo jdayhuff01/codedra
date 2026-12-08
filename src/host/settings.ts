@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import { DEFAULT_MODELS, isKnownModel } from '../shared/models';
 import type { Settings } from '../shared/protocol';
 
-const API_KEY_SECRET = 'flowmap.anthropicApiKey';
+const API_KEY_SECRET = 'codedra.anthropicApiKey';
 
 type ModelRole = keyof typeof DEFAULT_MODELS;
 
@@ -15,7 +15,7 @@ export class SettingsService {
   }
 
   async save(settings: Settings): Promise<void> {
-    const config = vscode.workspace.getConfiguration('flowmap');
+    const config = vscode.workspace.getConfiguration('codedra');
     const target = vscode.ConfigurationTarget.Global;
     for (const role of ['brief', 'describe'] as const) {
       const id = settings.models[role];
@@ -26,18 +26,18 @@ export class SettingsService {
   }
 
   private model(role: ModelRole): string {
-    const id = vscode.workspace.getConfiguration('flowmap').get<string>(`models.${role}`);
+    const id = vscode.workspace.getConfiguration('codedra').get<string>(`models.${role}`);
     return id && isKnownModel(id) ? id : DEFAULT_MODELS[role];
   }
 
-  /** flowmap.descriptionApprovalLimit: ask before updating more descriptions than this at once. Null = unlimited. */
+  /** codedra.descriptionApprovalLimit: ask before updating more descriptions than this at once. Null = unlimited. */
   approvalLimit(): number | null {
-    const value = vscode.workspace.getConfiguration('flowmap').get<number | null>('descriptionApprovalLimit');
+    const value = vscode.workspace.getConfiguration('codedra').get<number | null>('descriptionApprovalLimit');
     return typeof value === 'number' && value >= 1 ? Math.floor(value) : null;
   }
 
   maxFileSizeBytes(): number {
-    const kb = vscode.workspace.getConfiguration('flowmap').get<number>('maxFileSizeKb') ?? 512;
+    const kb = vscode.workspace.getConfiguration('codedra').get<number>('maxFileSizeKb') ?? 512;
     return Math.max(1, kb) * 1024;
   }
 

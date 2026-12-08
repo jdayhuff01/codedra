@@ -1,4 +1,4 @@
-// Shared plumbing for FlowMap's webviews (the main panel and the Inspector sidebar view):
+// Shared plumbing for Codedra's webviews (the main panel and the Inspector sidebar view):
 // the HTML shell, request handling, and broadcasting events to every open webview.
 import { randomBytes } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -28,7 +28,7 @@ export function connectWebview(webview: vscode.Webview, handle: RequestHandler):
   });
 }
 
-/** Sends an event to every open FlowMap webview. */
+/** Sends an event to every open Codedra webview. */
 export function broadcast<T extends EventType>(type: T, payload: EventMap[T]): void {
   const message: EventEnvelope = { kind: 'event', type, payload } as EventEnvelope;
   for (const webview of connected) void webview.postMessage(message);
@@ -61,7 +61,7 @@ export function renderHtml(webview: vscode.Webview, extensionUri: vscode.Uri, da
   <meta http-equiv="Content-Security-Policy" content="${csp}">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${style}">
-  <title>FlowMap</title>
+  <title>Codedra</title>
 </head>
 <body>
   <div id="root"${attrs}></div>

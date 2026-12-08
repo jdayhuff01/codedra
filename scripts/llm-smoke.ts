@@ -1,4 +1,4 @@
-// Sends one tiny request for each structured-output shape FlowMap uses, to check the API accepts the
+// Sends one tiny request for each structured-output shape Codedra uses, to check the API accepts the
 // schemas (nullable fields, strict tools, effort, refusal fallback) before a real scan.
 // Costs well under one cent on Haiku. Usage: ANTHROPIC_API_KEY=... npm run llm-smoke [model]
 import { LlmClient } from '../src/host/llm/client';

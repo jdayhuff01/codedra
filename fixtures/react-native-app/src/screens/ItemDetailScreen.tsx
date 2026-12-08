@@ -9,7 +9,7 @@ export function ItemDetailScreen({ route }: { route: { params: { id: string } } 
 
   useEffect(() => {
     void itemsApi.get(route.params.id).then(setItem);
-    // The URL comes from a lookup FlowMap can't follow: left for gap fill.
+    // The URL comes from a lookup Codedra can't follow: left for gap fill.
     void request(endpointFor('stats'));
   }, [route.params.id]);
 

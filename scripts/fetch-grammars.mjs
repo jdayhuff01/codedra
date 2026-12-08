@@ -16,7 +16,7 @@ const GRAMMARS = [
 
 const outDir = path.resolve('grammars');
 mkdirSync(outDir, { recursive: true });
-const work = mkdtempSync(path.join(tmpdir(), 'flowmap-grammars-'));
+const work = mkdtempSync(path.join(tmpdir(), 'codedra-grammars-'));
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 try {
   for (const { pkg, files } of GRAMMARS) {

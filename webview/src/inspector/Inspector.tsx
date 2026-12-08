@@ -387,7 +387,7 @@ export function Inspector() {
 }
 
 /**
- * Screen 7: Send to agent. The user describes a change; FlowMap packages it with the code and context
+ * Screen 7: Send to agent. The user describes a change; Codedra packages it with the code and context
  * around this box and hands it to Claude Code in a terminal (or copies it to the clipboard).
  */
 function ChangeRequest({ targetId, target, isRoute, isBox }: { targetId: string; target: string; isRoute: boolean; isBox: boolean }) {
@@ -691,7 +691,7 @@ function TableSections({ table, onSelect }: { table: TableDetail; onSelect: (id:
                     {r.targetName}
                   </button>
                 ) : (
-                  <span title="FlowMap couldn't find this model in the code">{r.targetName} ?</span>
+                  <span title="Codedra couldn't find this model in the code">{r.targetName} ?</span>
                 )}
                 {r.through && <span className="muted small"> · through {r.through}</span>}
                 {r.custom && <div className="notice small">Linked in code, with no foreign key in the database: nothing stops rows pointing at something that's gone.</div>}
@@ -783,7 +783,7 @@ function DatabaseSections({ database, onSelect }: { database: DatabaseDetail; on
         </Section>
       )}
       <Section title="Read from">
-        <p className="muted small">The {orm(database.orm)} models in these files. FlowMap never connects to the database.</p>
+        <p className="muted small">The {orm(database.orm)} models in these files. Codedra never connects to the database.</p>
         <ul className="insp-list">
           {database.files.map((f) => (
             <li key={f} className="mono small">

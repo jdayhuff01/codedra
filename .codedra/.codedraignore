@@ -1,7 +1,7 @@
-# Files and folders FlowMap leaves off the map, in .gitignore syntax, relative to the workspace root.
+# Files and folders Codedra leaves off the map, in .gitignore syntax, relative to the workspace root.
 # Saving this file updates the map. A leading / matches only at the root; ! adds something back.
 
-# Small test apps used by FlowMap's own tests
+# Small test apps used by Codedra's own tests
 fixtures/
 
 # Tests and helper scripts

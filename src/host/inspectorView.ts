@@ -1,9 +1,9 @@
-// Screen 6: the Inspector, a webview view in the FlowMap sidebar. Shows whatever is selected.
+// Screen 6: the Inspector, a webview view in the Codedra sidebar. Shows whatever is selected.
 import * as vscode from 'vscode';
 import { connectWebview, renderHtml, webviewOptions, type RequestHandler } from './webviews';
 
 export class InspectorViewProvider implements vscode.WebviewViewProvider {
-  static readonly viewId = 'flowmap.inspector';
+  static readonly viewId = 'codedra.inspector';
   private view: vscode.WebviewView | undefined;
 
   constructor(

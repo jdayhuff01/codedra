@@ -8,7 +8,7 @@ import { numberedRange } from './code';
 const MAX_CODE_LINES = 200;
 const GROUP_CHUNK = 8;
 
-const NODE_SYSTEM = `You write the descriptions on FlowMap, a map of a codebase's routes and functions. Readers understand software but haven't read this code, and use the map to see what the app does without reading every file.
+const NODE_SYSTEM = `You write the descriptions on Codedra, a map of a codebase's routes and functions. Readers understand software but haven't read this code, and use the map to see what the app does without reading every file.
 
 For each function:
 - description: 1-3 plain sentences on what it does and why, in the app's own terms (use the app brief). Mention what it changes outside itself: database writes, calls to external services, jobs it queues, errors it raises. Don't narrate the code line by line, and don't start with "This function".
@@ -18,7 +18,7 @@ For each function:
 
 Base everything on the code shown and the descriptions of the functions it calls. If something is unclear, say less rather than guess.`;
 
-const FLOW_SYSTEM = `You write the flow summaries on FlowMap, a map of a codebase's routes. A flow is everything that happens when a route is called, step by step. Write 2-4 plain sentences on what the route does for the user, the important steps in order (checks, data read or written, services called, work queued for later), and what it returns. Use the app's terms from the brief. Don't list every step.`;
+const FLOW_SYSTEM = `You write the flow summaries on Codedra, a map of a codebase's routes. A flow is everything that happens when a route is called, step by step. Write 2-4 plain sentences on what the route does for the user, the important steps in order (checks, data read or written, services called, work queued for later), and what it returns. Use the app's terms from the brief. Don't list every step.`;
 
 const IO_ITEM = { type: 'object', additionalProperties: false, required: ['name', 'meaning'], properties: { name: { type: 'string' }, meaning: { type: 'string' } } };
 const CALL_ITEM = { type: 'object', additionalProperties: false, required: ['call', 'data'], properties: { call: { type: 'integer' }, data: { type: 'string' } } };

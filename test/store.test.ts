@@ -20,8 +20,8 @@ const file = (p: string, hash: string, status: IndexedFile['status'] = 'pending'
 });
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-store-'));
-  store = new Store(path.join(dir, 'flowmap.db'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-store-'));
+  store = new Store(path.join(dir, 'codedra.db'));
 });
 
 afterEach(() => {
@@ -33,7 +33,7 @@ describe('Store', () => {
   it('applies migrations once and survives reopening', () => {
     expect(store.schemaVersion()).toBe(MIGRATIONS.length);
     store.close();
-    store = new Store(path.join(dir, 'flowmap.db'));
+    store = new Store(path.join(dir, 'codedra.db'));
     expect(store.schemaVersion()).toBe(MIGRATIONS.length);
   });
 

@@ -8,13 +8,13 @@ import { numberedRange, textNearLine } from './code';
 
 const BATCH = 12;
 
-const SYSTEM = `You are helping FlowMap complete a map of a codebase. The parser found these calls (or route prefixes) but couldn't work out where they go. For each item, decide from the code shown:
+const SYSTEM = `You are helping Codedra complete a map of a codebase. The parser found these calls (or route prefixes) but couldn't work out where they go. For each item, decide from the code shown:
 
 - "edge": the call goes to one of the listed candidate functions (or, for an HTTP request from the frontend, one of the listed backend routes). Give the candidate's key exactly as listed.
 - "prefix": for a route prefix computed at runtime, its value is a constant or default you can see in the code (e.g. an environment variable with a default, or a config constant).
 - "none": you can't tell from the code shown. This is the right answer whenever you're unsure.
 
-Every "edge" or "prefix" must cite evidence: a file, a line number, and the exact text on that line that proves it (an import, an assignment, a registration). FlowMap checks the evidence against the file and discards anything that doesn't match, so copy the text exactly. Never guess.`;
+Every "edge" or "prefix" must cite evidence: a file, a line number, and the exact text on that line that proves it (an import, an assignment, a registration). Codedra checks the evidence against the file and discards anything that doesn't match, so copy the text exactly. Never guess.`;
 
 const SCHEMA = {
   type: 'object',
@@ -196,7 +196,7 @@ async function describeBatch(root: string, batch: UnresolvedRow[], candidates: C
         isPrefix
           ? `A route path segment computed at runtime: ${u.callText} (route ${u.fromName}, ${u.filePath}:${u.callLine}). What value does it have?`
           : isUrl
-            ? `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\` sends an HTTP request, but its URL is built where FlowMap couldn't follow it. Which backend route does it call? The evidence must be the line where the path is written.`
+            ? `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\` sends an HTTP request, but its URL is built where Codedra couldn't follow it. Which backend route does it call? The evidence must be the line where the path is written.`
             : `In ${u.fromName} (${u.filePath}), line ${u.callLine}: \`${u.callText}\`. Which function does this call?`,
         candidates[i].length
           ? `Candidates:\n${candidates[i].map((c) => (isUrl ? `- ${c.key}` : `- ${c.key}  (${c.filePath}:${c.line})  ${c.signature ?? ''}`)).join('\n')}`

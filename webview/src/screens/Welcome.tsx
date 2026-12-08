@@ -19,7 +19,7 @@ export function Welcome({ nav }: { nav: Nav }) {
   if (!status.hasWorkspace) {
     return (
       <section className="screen">
-        <h1>FlowMap</h1>
+        <h1>Codedra</h1>
         <p>Open a folder in VS Code to map it.</p>
       </section>
     );
@@ -30,7 +30,7 @@ export function Welcome({ nav }: { nav: Nav }) {
 
   return (
     <section className="screen">
-      <h1>FlowMap</h1>
+      <h1>Codedra</h1>
       <p className="muted">
         Workspace: <strong>{status.workspaceName}</strong>
       </p>

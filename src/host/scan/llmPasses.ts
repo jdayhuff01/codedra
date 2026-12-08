@@ -44,7 +44,7 @@ export interface LlmPassOptions {
    * was edited. `auto` leaves those for later.
    */
   scope?: 'auto' | 'everything';
-  /** flowmap.descriptionApprovalLimit: ask before updating more functions than this at once (null = unlimited). */
+  /** codedra.descriptionApprovalLimit: ask before updating more functions than this at once (null = unlimited). */
   approvalLimit?: number | null;
   /** Asks the user whether to go ahead with `count` description updates. */
   confirm?: (count: number) => Promise<boolean>;
@@ -92,7 +92,7 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     return o.confirm(count);
   };
 
-  // App brief: reused if .flowmap/app-brief.md exists. An edited brief is used for new and changed code
+  // App brief: reused if .codedra/app-brief.md exists. An edited brief is used for new and changed code
   // from now on; descriptions already written are kept (no rewrite of everything).
   o.onStage('brief');
   o.onProgress('brief', 0, 1);

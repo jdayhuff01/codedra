@@ -137,7 +137,7 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
     schema = buildSchema(index, prismaFiles);
     addSchemaNodes(graph, schema);
   } catch (err) {
-    // A model FlowMap can't read must never cost the rest of the map.
+    // A model Codedra can't read must never cost the rest of the map.
     parseErrors.push({ path: prismaFiles[0]?.path ?? '(schema)', error: `Schema: ${err instanceof Error ? err.message : String(err)}` });
   }
 

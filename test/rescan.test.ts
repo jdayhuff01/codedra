@@ -13,9 +13,9 @@ let store: Store;
 let projectId: string;
 
 beforeEach(() => {
-  dir = mkdtempSync(path.join(tmpdir(), 'flowmap-rescan-'));
+  dir = mkdtempSync(path.join(tmpdir(), 'codedra-rescan-'));
   cpSync(path.join(FIXTURES, 'express-app'), path.join(dir, 'app'), { recursive: true });
-  store = new Store(path.join(dir, 'flowmap.db'));
+  store = new Store(path.join(dir, 'codedra.db'));
   projectId = store.getOrCreateProject(path.join(dir, 'app'), 'app').id;
 });
 

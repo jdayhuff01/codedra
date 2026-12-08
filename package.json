@@ -1,16 +1,44 @@
 {
-  "name": "flowmap",
-  "displayName": "FlowMap",
-  "description": "An interactive code map of how your backend works, so you stay connected to code your AI agents write.",
-  "version": "0.0.1",
-  "publisher": "local",
-  "private": true,
-  "license": "UNLICENSED",
+  "name": "codedra",
+  "displayName": "Codedra",
+  "description": "An interactive map of how your app works: routes, the code behind them, screens, and the database, described in plain English. Stay connected to code your AI agents write.",
+  "version": "0.1.0",
+  "publisher": "jdayhuff01",
+  "preview": true,
+  "license": "MIT",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#1f2a44",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jdayhuff01/codedra.git"
+  },
+  "bugs": {
+    "url": "https://github.com/jdayhuff01/codedra/issues"
+  },
+  "homepage": "https://github.com/jdayhuff01/codedra#readme",
+  "keywords": [
+    "code map",
+    "architecture",
+    "diagram",
+    "call graph",
+    "flow",
+    "express",
+    "fastapi",
+    "react",
+    "react native",
+    "database schema",
+    "ai",
+    "claude"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
     "Visualization",
+    "AI",
     "Other"
   ],
   "activationEvents": [
@@ -19,53 +47,53 @@
   "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      { "command": "flowmap.open", "title": "Open Map", "category": "FlowMap", "icon": "$(type-hierarchy)" },
-      { "command": "flowmap.scan", "title": "Scan Workspace", "category": "FlowMap" },
-      { "command": "flowmap.rescan", "title": "Rescan", "category": "FlowMap", "icon": "$(refresh)" },
-      { "command": "flowmap.cancelScan", "title": "Cancel Scan", "category": "FlowMap" },
-      { "command": "flowmap.setApiKey", "title": "Set Anthropic API Key", "category": "FlowMap" },
-      { "command": "flowmap.openAppBrief", "title": "Open App Brief", "category": "FlowMap" },
-      { "command": "flowmap.refreshDescriptions", "title": "Update Descriptions", "category": "FlowMap", "icon": "$(sparkle)" },
-      { "command": "flowmap.revealNode", "title": "Reveal on Map", "category": "FlowMap" },
-      { "command": "flowmap.showRoute", "title": "Show Route on Map", "category": "FlowMap" },
-      { "command": "flowmap.showScreen", "title": "Show Screen on Map", "category": "FlowMap" }
+      { "command": "codedra.open", "title": "Open Map", "category": "Codedra", "icon": "$(type-hierarchy)" },
+      { "command": "codedra.scan", "title": "Scan Workspace", "category": "Codedra" },
+      { "command": "codedra.rescan", "title": "Rescan", "category": "Codedra", "icon": "$(refresh)" },
+      { "command": "codedra.cancelScan", "title": "Cancel Scan", "category": "Codedra" },
+      { "command": "codedra.setApiKey", "title": "Set Anthropic API Key", "category": "Codedra" },
+      { "command": "codedra.openAppBrief", "title": "Open App Brief", "category": "Codedra" },
+      { "command": "codedra.refreshDescriptions", "title": "Update Descriptions", "category": "Codedra", "icon": "$(sparkle)" },
+      { "command": "codedra.revealNode", "title": "Reveal on Map", "category": "Codedra" },
+      { "command": "codedra.showRoute", "title": "Show Route on Map", "category": "Codedra" },
+      { "command": "codedra.showScreen", "title": "Show Screen on Map", "category": "Codedra" }
     ],
     "menus": {
       "commandPalette": [
-        { "command": "flowmap.showRoute", "when": "false" },
-        { "command": "flowmap.showScreen", "when": "false" },
-        { "command": "flowmap.revealNode", "when": "editorIsOpen" }
+        { "command": "codedra.showRoute", "when": "false" },
+        { "command": "codedra.showScreen", "when": "false" },
+        { "command": "codedra.revealNode", "when": "editorIsOpen" }
       ],
       "editor/context": [
-        { "command": "flowmap.revealNode", "when": "resourceScheme == file", "group": "navigation@90" }
+        { "command": "codedra.revealNode", "when": "resourceScheme == file", "group": "navigation@90" }
       ],
       "view/title": [
-        { "command": "flowmap.open", "when": "view == flowmap.routes", "group": "navigation@1" },
-        { "command": "flowmap.refreshDescriptions", "when": "view == flowmap.routes", "group": "navigation@2" },
-        { "command": "flowmap.rescan", "when": "view == flowmap.routes", "group": "navigation@3" }
+        { "command": "codedra.open", "when": "view == codedra.routes", "group": "navigation@1" },
+        { "command": "codedra.refreshDescriptions", "when": "view == codedra.routes", "group": "navigation@2" },
+        { "command": "codedra.rescan", "when": "view == codedra.routes", "group": "navigation@3" }
       ]
     },
     "viewsContainers": {
       "activitybar": [
-        { "id": "flowmap", "title": "FlowMap", "icon": "media/flowmap.svg" }
+        { "id": "codedra", "title": "Codedra", "icon": "media/codedra.svg" }
       ]
     },
     "views": {
-      "flowmap": [
-        { "id": "flowmap.routes", "name": "Routes" },
-        { "id": "flowmap.inspector", "name": "Inspector", "type": "webview" }
+      "codedra": [
+        { "id": "codedra.routes", "name": "Routes" },
+        { "id": "codedra.inspector", "name": "Inspector", "type": "webview" }
       ]
     },
     "viewsWelcome": [
       {
-        "view": "flowmap.routes",
-        "contents": "No routes mapped yet.\n[Scan workspace](command:flowmap.scan)\nRoutes appear here after a scan of an Express or FastAPI app."
+        "view": "codedra.routes",
+        "contents": "No routes mapped yet.\n[Scan workspace](command:codedra.scan)\nRoutes appear here after a scan of an Express or FastAPI app."
       }
     ],
     "configuration": {
-      "title": "FlowMap",
+      "title": "Codedra",
       "properties": {
-        "flowmap.models.brief": {
+        "codedra.models.brief": {
           "type": "string",
           "default": "claude-sonnet-5-5",
           "enum": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
@@ -73,7 +101,7 @@
           "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
           "description": "Model used to write the app brief."
         },
-        "flowmap.models.describe": {
+        "codedra.models.describe": {
           "type": "string",
           "default": "claude-haiku-5-5",
           "enum": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
@@ -81,13 +109,13 @@
           "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
           "description": "Model used to describe each function and flow, and for impact reviews."
         },
-        "flowmap.descriptionApprovalLimit": {
+        "codedra.descriptionApprovalLimit": {
           "type": ["integer", "null"],
           "default": null,
           "minimum": 1,
           "description": "Ask before updating more than this many function descriptions at once. Leave empty for unlimited."
         },
-        "flowmap.maxFileSizeKb": {
+        "codedra.maxFileSizeKb": {
           "type": "integer",
           "default": 512,
           "minimum": 1,
@@ -104,6 +132,7 @@
     "test": "vitest run",
     "map": "esbuild scripts/dump-map.ts --bundle --platform=node --format=cjs --external:web-tree-sitter --outfile=out/dump-map.cjs --log-level=warning && node out/dump-map.cjs",
     "fetch-grammars": "node scripts/fetch-grammars.mjs",
+    "notices": "node scripts/third-party-notices.mjs",
     "llm-smoke": "esbuild scripts/llm-smoke.ts --bundle --platform=node --format=cjs --outfile=out/llm-smoke.cjs --log-level=warning && node out/llm-smoke.cjs"
   },
   "dependencies": {

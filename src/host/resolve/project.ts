@@ -369,7 +369,7 @@ export class ProjectIndex {
   /**
    * What a parameter is, from what the function's callers pass in that position: used when its type
    * is an interface (or missing), so a call through it can reach the real code. Only when every
-   * caller FlowMap can find passes the same thing; otherwise it stays unknown rather than guessing.
+   * caller Codedra can find passes the same thing; otherwise it stays unknown rather than guessing.
    */
   private paramFromCallers(file: string, fnKey: string, param: ParamInfo, depth: number): Value {
     const target = this.fn(file, fnKey);

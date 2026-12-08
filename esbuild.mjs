@@ -1,11 +1,14 @@
 // Builds two bundles:
 //   dist/extension.js  - the extension host (Node, CommonJS)
 //   dist/webview.js    - the React app shown in webview panels (browser), plus dist/webview.css
-import { copyFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import * as esbuild from 'esbuild';
 
 const watch = process.argv.includes('--watch');
 const production = process.argv.includes('--production');
+
+// A release starts from an empty dist/, so source maps from development builds aren't packaged.
+if (production) rmSync('dist', { recursive: true, force: true });
 
 const common = {
   bundle: true,

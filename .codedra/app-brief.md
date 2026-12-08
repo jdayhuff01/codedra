@@ -1,9 +1,9 @@
 # App brief: harness
 
-<!-- Written by FlowMap from the code. Edit it freely: FlowMap uses your version as the context for every description, and never overwrites it. Delete this file to have it written again. -->
+<!-- Written by Codedra from the code. Edit it freely: Codedra uses your version as the context for every description, and never overwrites it. Delete this file to have it written again. -->
 
 ## What it is
-FlowMap (the project folder is called "harness") is a VS Code extension. It scans a workspace's code and builds a map of routes, screens, functions and their calls. It then uses Anthropic Claude models to write plain-English descriptions of each part, so people who haven't read the code can follow how requests and screens flow through it. It can also hand a change request, with focused context, to a coding agent.
+Codedra (the project folder is called "harness") is a VS Code extension. It scans a workspace's code and builds a map of routes, screens, functions and their calls. It then uses Anthropic Claude models to write plain-English descriptions of each part, so people who haven't read the code can follow how requests and screens flow through it. It can also hand a change request, with focused context, to a coding agent.
 
 ## Who uses it
 - Developers who are new to a codebase and want to understand it
@@ -16,7 +16,7 @@ FlowMap (the project folder is called "harness") is a VS Code extension. It scan
 - **App brief**: An LLM agent reads the codebase using workspace tools and writes a brief like this one. It is saved and used as shared context for the descriptions.
 - **Descriptions**: Each function, screen and flow gets a short description, with the meaning of its inputs and outputs. Haiku is the default model for this.
 - **Incremental updates**: When files change, only those files are re-parsed. An impact review marks descriptions stale, or rewrites them, only when the change is visible from a node's point of view.
-- **Handoff to a coding agent**: Builds a context package for a box or route (code, callers, callees, flows, relevant brief sections). It saves the package to .flowmap/handoffs/, then opens Claude Code in a terminal or copies the package to the clipboard.
+- **Handoff to a coding agent**: Builds a context package for a box or route (code, callers, callees, flows, relevant brief sections). It saves the package to .codedra/handoffs/, then opens Claude Code in a terminal or copies the package to the clipboard.
 - **Editor integration**: A main panel, a routes tree view, an inspector view and a status bar item.
 
 ## Domain terms
@@ -36,10 +36,10 @@ FlowMap (the project folder is called "harness") is a VS Code extension. It scan
 - **resolvedBy**: How an edge was resolved: parser, imports, definition_provider (VS Code) or llm.
 
 ## How it's built
-A TypeScript VS Code extension with two parts. The host (src/host, entry src/extension.ts) runs in the extension process. The webview (webview/src, TSX) is the UI, with screens Welcome, Setup, Preflight, Progress and Map. A typed message protocol in src/shared/protocol.ts connects them. Requests go through router.ts to services, and events such as scan.progress are broadcast to the webviews. Scan pipeline in src/host: indexer (file walk, framework detection), parser (tree-sitter with JS/TS and Python extractors), resolve (call resolver, VS Code definition provider fallback, routes, externals), graph (matcher, analyzer, flows), frontend (app detection, linking screens to HTTP routes), store (SQLite), and llm (brief agent, describer, frontend describer, grouper, gap fill, impact review, Anthropic client, pricing). The scan service runs in the background with cancellation and progress throttled to about 4 updates per second. The LLM stages are skipped if no API key is set. The IncrementalUpdater and a shared parse cache re-parse single files after edits. The parser summary found no routes or frameworks because FlowMap is the tool, not an app that uses a web framework.
+A TypeScript VS Code extension with two parts. The host (src/host, entry src/extension.ts) runs in the extension process. The webview (webview/src, TSX) is the UI, with screens Welcome, Setup, Preflight, Progress and Map. A typed message protocol in src/shared/protocol.ts connects them. Requests go through router.ts to services, and events such as scan.progress are broadcast to the webviews. Scan pipeline in src/host: indexer (file walk, framework detection), parser (tree-sitter with JS/TS and Python extractors), resolve (call resolver, VS Code definition provider fallback, routes, externals), graph (matcher, analyzer, flows), frontend (app detection, linking screens to HTTP routes), store (SQLite), and llm (brief agent, describer, frontend describer, grouper, gap fill, impact review, Anthropic client, pricing). The scan service runs in the background with cancellation and progress throttled to about 4 updates per second. The LLM stages are skipped if no API key is set. The IncrementalUpdater and a shared parse cache re-parse single files after edits. The parser summary found no routes or frameworks because Codedra is the tool, not an app that uses a web framework.
 
 ## Data
-One SQLite database file per workspace, accessed through node-sqlite3-wasm (WebAssembly SQLite) in store/store.ts, with migrations. It stores projects, files, scans, nodes, edges, flows, frontend apps, LLM descriptions, brief and token/cost data, and handoff records. Handoff packages are written to .flowmap/handoffs/ in the workspace. The brief is stored at BRIEF_PATH, which is defined in briefAgent.ts.
+One SQLite database file per workspace, accessed through node-sqlite3-wasm (WebAssembly SQLite) in store/store.ts, with migrations. It stores projects, files, scans, nodes, edges, flows, frontend apps, LLM descriptions, brief and token/cost data, and handoff records. Handoff packages are written to .codedra/handoffs/ in the workspace. The brief is stored at BRIEF_PATH, which is defined in briefAgent.ts.
 
 ## External services
 - **Anthropic API (Claude)**: Writes the app brief and the node and flow descriptions, and runs the impact review. Models are Haiku, Sonnet, Opus and Fable, chosen in Setup. Defaults are Sonnet for the brief and Haiku for descriptions.
@@ -62,4 +62,4 @@ One SQLite database file per workspace, accessed through node-sqlite3-wasm (WebA
 - The exact SQLite table schema wasn't read (see store/migrations.ts).
 - The webview's build setup and UI details weren't inspected.
 - The parser summary lists 9 unresolved calls and 7 cycles, and the causes weren't investigated.
-- Which languages and frameworks FlowMap can analyze is only partly known: JS/TS and Python extractors exist, and route support is in resolve/routes.ts and indexer/frameworks.ts.
+- Which languages and frameworks Codedra can analyze is only partly known: JS/TS and Python extractors exist, and route support is in resolve/routes.ts and indexer/frameworks.ts.

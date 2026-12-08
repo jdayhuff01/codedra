@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run FlowMap (music_mobile_app)",
+      "name": "Run Codedra (music_mobile_app)",
       "type": "extensionHost",
       "request": "launch",
       "args": [
@@ -13,18 +13,18 @@
       "preLaunchTask": "npm: build"
     },
     {
-      "name": "Run FlowMap (this repo)",
+      "name": "Run Codedra (this repo)",
       "type": "extensionHost",
       "request": "launch",
       "args": [
         "--extensionDevelopmentPath=${workspaceFolder}",
-        "${workspaceFolder}/.vscode/flowmap-self.code-workspace"
+        "${workspaceFolder}/.vscode/codedra-self.code-workspace"
       ],
       "outFiles": ["${workspaceFolder}/dist/**/*.js"],
       "preLaunchTask": "npm: build"
     },
     {
-      "name": "Run FlowMap (Express fixture)",
+      "name": "Run Codedra (Express fixture)",
       "type": "extensionHost",
       "request": "launch",
       "args": [

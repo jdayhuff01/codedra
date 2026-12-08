@@ -1,5 +1,5 @@
 // BriefAgent (spec §4): explores the codebase with read-only tools and writes the app brief, the
-// shared context for every description. Saved to .flowmap/app-brief.md, which the user can edit; an
+// shared context for every description. Saved to .codedra/app-brief.md, which the user can edit; an
 // existing brief is reused, never overwritten.
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
@@ -9,7 +9,7 @@ import { checkStop, type LlmClient } from './client';
 import type { Digest } from './digest';
 import { WorkspaceTools } from './workspaceTools';
 
-export const BRIEF_PATH = '.flowmap/app-brief.md';
+export const BRIEF_PATH = '.codedra/app-brief.md';
 
 const MAX_TURNS = 24;
 /** Stop exploring once this many input tokens (cached or not) have been sent in total. */
@@ -34,7 +34,7 @@ export interface BriefResult {
   generated: boolean;
 }
 
-const SYSTEM = `You are writing the app brief for FlowMap, a tool that turns a codebase into a map of its routes and functions, with a plain-English description of each one.
+const SYSTEM = `You are writing the app brief for Codedra, a tool that turns a codebase into a map of its routes and functions, with a plain-English description of each one.
 
 The brief is the shared context for describing every function in this codebase. Readers of those descriptions understand software but haven't read this code. So the brief must explain what the app is for, who uses it, its main features, the words it uses for things in its domain, and how it's built.
 
@@ -221,7 +221,7 @@ export function renderBrief(projectName: string, b: AppBrief): string {
   const list = (items: string[]) => (items.length ? items.map((i) => `- ${i}`).join('\n') : '- (none)');
   return `# App brief: ${projectName}
 
-<!-- Written by FlowMap from the code. Edit it freely: FlowMap uses your version as the context for every description, and never overwrites it. Delete this file to have it written again. -->
+<!-- Written by Codedra from the code. Edit it freely: Codedra uses your version as the context for every description, and never overwrites it. Delete this file to have it written again. -->
 
 ## What it is
 ${b.purpose}
@@ -253,7 +253,7 @@ ${list(b.open_questions)}
 }
 
 async function writeBrief(root: string, text: string): Promise<void> {
-  const dir = path.join(root, '.flowmap');
+  const dir = path.join(root, '.codedra');
   await fs.mkdir(dir, { recursive: true });
   // Hand-off packages stay local; the brief is committed so the team shares it.
   const ignore = path.join(dir, '.gitignore');
