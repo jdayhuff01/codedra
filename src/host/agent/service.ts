@@ -19,6 +19,7 @@ import type {
   AgentEffort,
   AgentItem,
   AgentPending,
+  AgentPlan,
   AgentSessionSummary,
   AgentSessionView,
   AgentState,
@@ -26,6 +27,8 @@ import type {
   EventMap,
   EventType,
   PermissionAnswer,
+  PlanOverlay,
+  PlanStepStatus,
   ToolCallStatus,
 } from '../../shared/protocol';
 import { LlmBadStreamError, LlmCancelledError, LlmClient, type StreamTransport, type Transport } from '../llm/client';
@@ -35,10 +38,11 @@ import type { Store } from '../store/store';
 import { classifyCommand, isAllowedWithoutAsking } from './commandPolicy';
 import { FileTools, type ToolOutput } from './fileTools';
 import { MapTools } from './mapTools';
+import { blockedInPlanMode, buildPlan, planAsText } from './plan';
 import { buildSystemPrompt } from './prompt';
 import { runCommand } from './runCommand';
 import { SecretFiles } from './secrets';
-import { AGENT_TOOLS, checkInput, isReadOnlyTool, runTool, toolTitle } from './tools';
+import { AGENT_TOOLS, checkInput, isReadOnlyTool, originalTools, runTool, toolTitle } from './tools';
 import { newChangeId, NoCommitsError, NotARepositoryError, Worktrees, type WorktreeInfo } from './worktrees';
 
 const MAX_TURNS = 100;
@@ -51,7 +55,13 @@ const TITLE_MODEL = 'claude-haiku-5-5';
 const PROGRESS_UPDATE_MODELS = new Set(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']);
 /** A note to the model inside a user message; the chat doesn't show it. */
 const NOTE_PREFIX = '<codedra-note>';
-const DISCARDED_NOTE = `${NOTE_PREFIX}The user discarded your change: those edits are gone, and the files are as they were before it.</codedra-note>`;
+const note = (text: string) => `${NOTE_PREFIX}${text}</codedra-note>`;
+const DISCARDED_NOTE = note('The user discarded your change: those edits are gone, and the files are as they were before it.');
+const PLAN_FIRST_NOTE = note("You're in plan mode. Work out the change and present it with exit_plan_mode before changing anything. A question that needs no change can just be answered.");
+const APPROVED_MESSAGE = 'The plan is approved. Go ahead.';
+
+/** What a paused run can be told. `revise`: the user commented on the plan instead of approving it. */
+type Answer = PermissionAnswer | 'continue' | 'approve' | 'revise';
 
 export interface AgentLlm {
   transport: Transport;
@@ -86,7 +96,7 @@ interface Run {
   queued: string[];
   pending: AgentPending | null;
   /** Answers `pending`. */
-  answer: ((value: PermissionAnswer | 'continue') => void) | null;
+  answer: ((value: Answer) => void) | null;
   done: Promise<void>;
 }
 
@@ -96,6 +106,8 @@ export class AgentService {
   private run: Run | null = null;
   /** Set while a session is being started, so two can't start at once. */
   private starting = false;
+  /** The session whose plan the map shows, and the step highlighted. */
+  private shown: { sessionId: string; step: number | null; seq: number } | null = null;
   private readonly background = new Set<Promise<void>>();
 
   constructor(private readonly options: AgentServiceOptions) {
@@ -163,6 +175,8 @@ export class AgentService {
       error: s.error,
       model: s.model,
       effort: s.effort,
+      mode: s.mode,
+      plan: s.plan,
       costUsd: s.costUsd,
       budgetUsd: s.budgetUsd,
       items: this.transcript(sessionId),
@@ -172,7 +186,7 @@ export class AgentService {
     };
   }
 
-  async start(prompt: string, effort: AgentEffort): Promise<string> {
+  async start(prompt: string, effort: AgentEffort, planFirst = false): Promise<string> {
     const text = prompt.trim();
     if (!text) throw new Error('Describe what you want first.');
     this.requireFree();
@@ -191,9 +205,11 @@ export class AgentService {
         model: llm.model,
         effort,
         system,
+        tools: AGENT_TOOLS,
+        mode: planFirst ? 'plan' : 'build',
         budgetUsd: this.options.settings.budgetUsd(),
       });
-      this.sessions.addMessage(session.id, userMessage(text));
+      this.sessions.addMessage(session.id, userMessage(text, planFirst ? PLAN_FIRST_NOTE : null));
       this.launch(session.id, llm);
       this.nameSession(session.id, text, llm);
       return session.id;
@@ -208,6 +224,8 @@ export class AgentService {
     if (this.run?.sessionId === sessionId && !this.run.abort.signal.aborted) {
       this.run.queued.push(text);
       this.changed(sessionId);
+      // Typing while a plan waits means "change this": the agent reads it and revises.
+      if (this.run.pending?.kind === 'plan') this.run.answer?.('revise');
       return;
     }
     this.requireFree();
@@ -216,8 +234,11 @@ export class AgentService {
     try {
       const llm = await this.requireLlm();
       this.repair(sessionId);
-      const note = this.sessions.discardedSinceLastMessage(sessionId) ? DISCARDED_NOTE : null;
-      this.sessions.addMessage(sessionId, userMessage(text, note));
+      const notes = [
+        this.sessions.discardedSinceLastMessage(sessionId) ? DISCARDED_NOTE : null,
+        this.reminderAfterCompaction(sessionId),
+      ].filter(Boolean);
+      this.sessions.addMessage(sessionId, userMessage(text, notes.join('\n') || null));
       this.launch(sessionId, llm);
     } finally {
       this.starting = false;
@@ -236,7 +257,9 @@ export class AgentService {
 
   continueRun(sessionId: string): void {
     const run = this.run;
-    if (run?.sessionId !== sessionId || !run.pending || run.pending.kind === 'permission') throw new Error("The agent isn't waiting to continue.");
+    if (run?.sessionId !== sessionId || (run.pending?.kind !== 'budget' && run.pending?.kind !== 'turns')) {
+      throw new Error("The agent isn't waiting to continue.");
+    }
     run.answer?.('continue');
   }
 
@@ -246,6 +269,98 @@ export class AgentService {
     this.changed(sessionId);
   }
 
+  // ---- plans ----
+
+  /** The user approved the proposed plan. */
+  async approvePlan(sessionId: string): Promise<void> {
+    const session = this.requireSession(sessionId);
+    if (!session.plan || session.plan.approved) throw new Error('There is no plan waiting for approval.');
+    if (this.run?.sessionId === sessionId) {
+      if (this.run.pending?.kind !== 'plan') throw new Error('The agent is still working on the plan.');
+      this.run.answer?.('approve');
+      return;
+    }
+    // VS Code was closed, or the agent stopped, while the plan waited.
+    this.requireFree();
+    await this.requireLlm();
+    this.markApproved(sessionId);
+    await this.send(sessionId, APPROVED_MESSAGE);
+  }
+
+  /** Puts a session's plan on the map, optionally highlighting one step. */
+  showPlan(sessionId: string, step: number | null): void {
+    if (!this.requireSession(sessionId).plan) throw new Error('This session has no plan.');
+    this.shown = { sessionId, step, seq: (this.shown?.seq ?? 0) + 1 };
+    this.planChanged();
+  }
+
+  hidePlan(): void {
+    this.shown = null;
+    this.planChanged();
+  }
+
+  planOverlay(): PlanOverlay | null {
+    if (!this.shown) return null;
+    const plan = this.sessions.session(this.shown.sessionId)?.plan;
+    return plan ? { sessionId: this.shown.sessionId, plan, focusStep: this.shown.step, focusSeq: this.shown.seq } : null;
+  }
+
+  private planChanged(): void {
+    this.options.emit('plan.overlay', this.planOverlay());
+  }
+
+  private markApproved(sessionId: string): void {
+    const plan = this.sessions.session(sessionId)!.plan!;
+    this.sessions.setPlan(sessionId, { ...plan, approved: true });
+    this.sessions.setMode(sessionId, 'build');
+    this.planChanged();
+    this.changed(sessionId);
+  }
+
+  /** `exit_plan_mode`: saves the plan, shows it, and waits for the user. */
+  private async proposePlan(run: Run, input: Record<string, unknown>): Promise<ToolOutput & { status?: ToolCallStatus }> {
+    const { sessionId } = run;
+    if (this.sessions.session(sessionId)!.mode !== 'plan') return { content: "Error: you aren't in plan mode.", isError: true };
+    const plan: AgentPlan | string = buildPlan(this.options.store.sql, this.options.projectId, input);
+    if (typeof plan === 'string') return { content: `Error: ${plan}`, isError: true };
+    this.sessions.setPlan(sessionId, plan);
+    this.showPlan(sessionId, null);
+
+    // A message typed while the plan was being written counts as a comment on it.
+    const answer = run.queued.length ? 'revise' : await this.ask(run, { kind: 'plan' });
+    if (answer === null) return { content: 'The user stopped before answering.', isError: true, status: 'cancelled' };
+    if (answer === 'approve') {
+      this.markApproved(sessionId);
+      return { content: "The user approved the plan. You're out of plan mode: carry it out, marking each step with update_plan_step." };
+    }
+    return { content: "The user hasn't approved the plan; their reply follows. You're still in plan mode: answer it, and call exit_plan_mode again with the revised plan." };
+  }
+
+  private updateStep(sessionId: string, input: Record<string, unknown>): ToolOutput {
+    const plan = this.sessions.session(sessionId)!.plan;
+    if (!plan?.approved) return { content: 'Error: there is no approved plan.', isError: true };
+    const number = input.step as number;
+    const step = plan.steps[number - 1];
+    if (!step) return { content: `Error: the plan has steps 1 to ${plan.steps.length}.`, isError: true };
+    step.status = input.status as PlanStepStatus;
+    step.note = typeof input.note === 'string' && input.note.trim() ? input.note.trim() : null;
+    this.sessions.setPlan(sessionId, plan);
+    this.planChanged();
+    return { content: `Step ${number} marked ${step.status.replace('_', ' ')}.` };
+  }
+
+  /**
+   * After the API summarizes the earlier conversation, the plan may survive only roughly, so it's sent
+   * again with the next message. Looks at the latest reply.
+   */
+  private reminderAfterCompaction(sessionId: string): string | null {
+    const reply = this.sessions.messages(sessionId).filter((m) => m.param.role === 'assistant').pop();
+    const content = reply?.param.content;
+    if (!Array.isArray(content) || !content.some((b) => b.type === 'compaction')) return null;
+    const plan = this.sessions.session(sessionId)!.plan;
+    return plan?.approved ? note(planAsText(plan)) : null;
+  }
+
   // ---- changes ----
 
   async applyChange(changeId: string, allowConflicts: boolean): Promise<ApplyChangeResult> {
@@ -253,6 +368,7 @@ export class AgentService {
     const result = await worktrees.apply(info, { allowConflicts });
     if (result.status === 'applied') {
       this.sessions.finishChange(change.id, 'applied', result.withConflicts);
+      if (this.shown?.sessionId === change.sessionId) this.hidePlan();
       this.changed(change.sessionId);
     }
     return { status: result.status, conflicts: result.conflicts.map((c) => c.path) };
@@ -262,6 +378,7 @@ export class AgentService {
     const { change, worktrees } = await this.openChangeById(changeId);
     await worktrees.discard(change.id);
     this.sessions.finishChange(change.id, 'discarded');
+    if (this.shown?.sessionId === change.sessionId) this.hidePlan();
     this.changed(change.sessionId);
   }
 
@@ -356,7 +473,11 @@ export class AgentService {
           break;
         }
         const results = await this.runCalls(run, stored.id, calls);
-        this.sessions.addMessage(sessionId, { role: 'user', content: results });
+        const reminder = this.reminderAfterCompaction(sessionId);
+        this.sessions.addMessage(sessionId, {
+          role: 'user',
+          content: [...results, ...(reminder ? [{ type: 'text' as const, text: reminder }] : [])],
+        });
       }
     } catch (err) {
       if (!(err instanceof LlmCancelledError) && !run.abort.signal.aborted) failure = err instanceof Error ? err.message : String(err);
@@ -384,7 +505,7 @@ export class AgentService {
               model: session.model,
               system: session.system,
               messages,
-              tools: AGENT_TOOLS,
+              tools: session.tools ?? originalTools(),
               maxTokens: MAX_TOKENS,
               effort: session.baseEffort,
               signal: run.abort.signal,
@@ -443,8 +564,7 @@ export class AgentService {
       const invalid = checkInput(call.name, call.input);
       if (run.abort.signal.aborted) output = { content: 'The user stopped before this ran.', isError: true, status: 'cancelled' };
       else if (invalid) output = { content: `Error: ${invalid}`, isError: true };
-      else if (call.name === 'run_command') output = await this.command(run, call.id, call.input as Record<string, unknown>);
-      else output = await this.tool(sessionId, call.name, call.input as Record<string, unknown>);
+      else output = await this.dispatch(run, call.id, call.name, call.input as Record<string, unknown>);
     } catch (err) {
       output = { content: `Error: ${err instanceof Error ? err.message : String(err)}`, isError: true };
     }
@@ -452,6 +572,27 @@ export class AgentService {
     this.sessions.finishToolCall(call.id, output.status ?? (output.isError ? 'error' : 'ok'), output.content.slice(0, PREVIEW_CHARS), Date.now() - started);
     this.changed(sessionId);
     return { type: 'tool_result', tool_use_id: call.id, content: output.content, ...(output.isError ? { is_error: true } : {}) };
+  }
+
+  private async dispatch(run: Run, callId: string, name: string, input: Record<string, unknown>): Promise<ToolOutput & { status?: ToolCallStatus }> {
+    const { sessionId } = run;
+    const secrets = this.secrets();
+    if (this.sessions.session(sessionId)!.mode === 'plan' && blockedInPlanMode(name, input, (f) => secrets.isSecret(f))) {
+      return { content: 'Plan mode: read-only tools only. Present your plan with exit_plan_mode first.', isError: true, status: 'blocked_plan_mode' };
+    }
+    switch (name) {
+      case 'run_command':
+        return this.command(run, callId, input);
+      case 'enter_plan_mode':
+        this.sessions.setMode(sessionId, 'plan');
+        return { content: "You're in plan mode. Present your plan with exit_plan_mode." };
+      case 'exit_plan_mode':
+        return this.proposePlan(run, input);
+      case 'update_plan_step':
+        return this.updateStep(sessionId, input);
+      default:
+        return this.tool(sessionId, name, input);
+    }
   }
 
   private async tool(sessionId: string, name: string, input: Record<string, unknown>): Promise<ToolOutput> {
@@ -491,19 +632,21 @@ export class AgentService {
       this.sessions.setPermission(toolCallId, remember ? 'allowed_always' : 'allowed_once');
     }
 
-    const { info } = await this.ensureChange(run.sessionId);
+    // In plan mode only reading commands get this far, so they don't need a worktree of their own.
+    const planning = this.sessions.session(run.sessionId)!.mode === 'plan';
+    const cwd = planning ? await this.readRoot(run.sessionId) : (await this.ensureChange(run.sessionId)).info.workspacePath;
     const timeout = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : null;
-    const output = await runCommand(command, { cwd: info.workspacePath, timeoutSeconds: timeout, signal: run.abort.signal });
-    await this.refreshChange(run.sessionId); // commands can change files too
+    const output = await runCommand(command, { cwd, timeoutSeconds: timeout, signal: run.abort.signal });
+    if (!planning) await this.refreshChange(run.sessionId); // commands can change files too
     return run.abort.signal.aborted ? { ...output, status: 'cancelled' } : output;
   }
 
   /** Pauses until the user answers. Null means they pressed Stop. */
-  private async ask(run: Run, pending: AgentPending): Promise<PermissionAnswer | 'continue' | null> {
+  private async ask(run: Run, pending: AgentPending): Promise<Answer | null> {
     const { signal } = run.abort;
     if (signal.aborted) return null;
     let onAbort = () => {};
-    const answered = new Promise<PermissionAnswer | 'continue' | null>((resolve) => {
+    const answered = new Promise<Answer | null>((resolve) => {
       run.answer = resolve;
       onAbort = () => resolve(null);
       signal.addEventListener('abort', onAbort, { once: true });

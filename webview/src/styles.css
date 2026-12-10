@@ -1306,3 +1306,109 @@ body.in-sidebar {
 .agent-spacer {
   flex: 1;
 }
+
+.agent-mode {
+  padding: 0 6px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 8px;
+  font-size: 0.85em;
+}
+
+.agent-plan ol {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.agent-plan li {
+  margin-bottom: 8px;
+}
+
+.agent-plan li.skipped .agent-step-title {
+  text-decoration: line-through;
+}
+
+button.agent-step {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  text-align: left;
+  color: var(--vscode-foreground);
+  background: none;
+}
+
+button.agent-step:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.agent-step-title {
+  flex: 1;
+}
+
+.agent-step-mark {
+  color: var(--vscode-testing-iconPassed, var(--vscode-foreground));
+}
+
+.agent-step-boxes {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+
+/* ---- the plan on the map ---- */
+
+.fm-plan-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+}
+
+.fm-plan-badges {
+  position: absolute;
+  top: -10px;
+  left: -8px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+  pointer-events: none;
+}
+
+.fm-planned {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 2px dashed var(--vscode-button-background);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+}
+
+.fm-planned-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.react-flow__node.fm-dim .fm-planned {
+  opacity: 0.35;
+}
+
+.map-plan {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

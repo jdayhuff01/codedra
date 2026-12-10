@@ -42,6 +42,8 @@ export interface UiActions {
   claudeAvailable(): Promise<boolean>;
   /** Opens the Setup screen. */
   openSetup(): void;
+  /** Brings the map to the front, leaving what it shows alone. */
+  revealMap(): void;
   /** Starts a scan with these excludes and remembers them for Rescan. */
   startScan(exclude: string[]): string;
   rescan(): string;
@@ -147,7 +149,14 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     },
     'agent.listSessions': () => workspace()?.agent.listSessions() ?? [],
     'agent.getSession': (payload) => requireWorkspace().agent.getSession(payload.sessionId),
-    'agent.start': async (payload) => ({ sessionId: await requireWorkspace().agent.start(payload.prompt, payload.effort) }),
+    'agent.start': async (payload) => ({ sessionId: await requireWorkspace().agent.start(payload.prompt, payload.effort, payload.planFirst) }),
+    'agent.approvePlan': (payload) => requireWorkspace().agent.approvePlan(payload.sessionId),
+    'plan.showOnMap': (payload) => {
+      requireWorkspace().agent.showPlan(payload.sessionId, payload.step);
+      ui.revealMap();
+    },
+    'plan.getOverlay': () => workspace()?.agent.planOverlay() ?? null,
+    'plan.hide': () => requireWorkspace().agent.hidePlan(),
     'agent.send': (payload) => requireWorkspace().agent.send(payload.sessionId, payload.text),
     'agent.stop': (payload) => requireWorkspace().agent.stop(payload.sessionId),
     'agent.answerPermission': (payload) => requireWorkspace().agent.answerPermission(payload.toolCallId, payload.answer),

@@ -233,6 +233,7 @@ export function activate(context: vscode.ExtensionContext): void {
     updateDescriptions: () => void updateDescriptions(),
     descriptionsState,
     openSetup: () => show('setup'),
+    revealMap: () => show('map'),
     claudeAvailable,
     sendHandoff: async (targetId, prompt) => {
       const w = requireWs();

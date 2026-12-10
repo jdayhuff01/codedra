@@ -7,9 +7,11 @@ import type {
   AgentEffort,
   AgentItem,
   AgentPending,
+  AgentPlan,
   AgentSessionSummary,
   AgentSessionView,
   AgentState,
+  PlanStepStatus,
 } from '../../../src/shared/protocol';
 import { onEvent, request } from '../rpc';
 
@@ -37,6 +39,7 @@ export function Agent() {
   const [live, setLive] = useState<Live>(NOTHING);
   const [draft, setDraft] = useState('');
   const [newEffort, setNewEffort] = useState<AgentEffort | null>(null);
+  const [planFirst, setPlanFirst] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const current = useRef<string | null>(null);
   const fetches = useRef(0);
@@ -103,7 +106,7 @@ export function Agent() {
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [session?.items.length, session?.pending, session?.change, live]);
+  }, [session?.items.length, session?.pending?.kind, session?.change, live]);
 
   const act = (promise: Promise<unknown>) => {
     setError(null);
@@ -123,7 +126,7 @@ export function Agent() {
     setError(null);
     const sent = sessionId
       ? request('agent.send', { sessionId, text })
-      : request('agent.start', { prompt: text, effort }).then(({ sessionId: id }) => setSessionId(id));
+      : request('agent.start', { prompt: text, effort, planFirst }).then(({ sessionId: id }) => setSessionId(id));
     sent.catch((e) => {
       setDraft(text);
       setError(message(e));
@@ -161,7 +164,8 @@ export function Agent() {
         {session?.status === 'running' && !live.text && <p className="muted">Working…</p>}
         {session?.status === 'stopped' && <p className="muted">Stopped.</p>}
         {session?.error && <p className="error">{session.error}</p>}
-        {session?.pending && <Pending session={session} pending={session.pending} act={act} />}
+        {session?.plan && <Plan key={session.id} sessionId={session.id} plan={session.plan} waiting={session.pending?.kind === 'plan' || !working} act={act} />}
+        {session?.pending && session.pending.kind !== 'plan' && <Pending session={session} pending={session.pending} act={act} />}
         {session?.change && <Change key={session.change.id} change={session.change} working={working} act={act} />}
         <div ref={end} />
       </div>
@@ -171,7 +175,15 @@ export function Agent() {
         <textarea
           rows={3}
           value={draft}
-          placeholder={working ? 'Add something while it works…' : sessionId ? 'Reply…' : 'What should change?'}
+          placeholder={
+            session?.pending?.kind === 'plan'
+              ? 'Or say what to change about the plan…'
+              : working
+                ? 'Add something while it works…'
+                : sessionId
+                  ? 'Reply…'
+                  : 'What should change?'
+          }
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -181,6 +193,13 @@ export function Agent() {
           }}
         />
         <div className="agent-controls">
+          {!sessionId && (
+            <label className="check" title="The agent shows you a plan before it changes anything">
+              <input type="checkbox" checked={planFirst} onChange={(e) => setPlanFirst(e.target.checked)} />
+              Plan first
+            </label>
+          )}
+          {session?.mode === 'plan' && <span className="agent-mode" title="The agent can read but not change anything">Planning</span>}
           <label className="muted">
             Effort{' '}
             <select
@@ -241,7 +260,46 @@ function Item({ item }: { item: AgentItem }) {
   }
 }
 
-function Pending({ session, pending, act }: { session: AgentSessionView; pending: AgentPending; act: Act }) {
+const STEP_MARK: Record<PlanStepStatus, string> = { pending: '', in_progress: '…', done: '✓', skipped: '–' };
+
+/** The latest plan: proposed (with Approve) or approved (with each step's progress). */
+function Plan({ sessionId, plan, waiting, act }: { sessionId: string; plan: AgentPlan; waiting: boolean; act: Act }) {
+  const show = (step: number | null) => act(request('plan.showOnMap', { sessionId, step }));
+  return (
+    <div className="agent-card agent-plan">
+      <strong>{plan.approved ? 'Plan' : 'Proposed plan'}</strong>
+      <p>{plan.summary}</p>
+      <ol>
+        {plan.steps.map((s, i) => (
+          <li key={i} className={s.status}>
+            <button className="agent-step" onClick={() => show(i + 1)} title="Show this step on the map">
+              <span className="fm-plan-badge">{i + 1}</span>
+              <span className="agent-step-title">{s.title}</span>
+              <span className="agent-step-mark" title={s.status.replace('_', ' ')}>
+                {STEP_MARK[s.status]}
+              </span>
+            </button>
+            <div className="muted">{s.description}</div>
+            {s.boxes.length > 0 && <div className="agent-step-boxes">{s.boxes.map((b) => (b.nodeId ? b.name : `${b.name} (new)`)).join(', ')}</div>}
+            {s.note && <div className="agent-note">{s.note}</div>}
+          </li>
+        ))}
+      </ol>
+      <div className="agent-buttons">
+        {!plan.approved && (
+          <button disabled={!waiting} onClick={() => act(request('agent.approvePlan', { sessionId }))}>
+            Approve plan
+          </button>
+        )}
+        <button className="secondary" onClick={() => show(null)}>
+          Show on map
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Pending({ session, pending, act }: { session: AgentSessionView; pending: Exclude<AgentPending, { kind: 'plan' }>; act: Act }) {
   const sessionId = session.id;
   if (pending.kind === 'permission') {
     const answer = (value: 'once' | 'always' | 'deny') => act(request('agent.answerPermission', { toolCallId: pending.toolCallId, answer: value }));

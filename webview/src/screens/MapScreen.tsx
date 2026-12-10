@@ -15,7 +15,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, SearchHit } from '../../../src/shared/protocol';
+import type { DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit } from '../../../src/shared/protocol';
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
@@ -35,11 +35,12 @@ import {
   type ScreenBoxFlowNode,
 } from '../map/GroupNode';
 import { KIND_LABEL, nodeSize, tableSize } from '../map/kinds';
+import { PlannedNode, plannedNodes, planSteps, stepIds } from '../map/plan';
 import { TableNode, type TableFlowNode } from '../map/TableNode';
 import { onEvent, request } from '../rpc';
 
 // Not 'group': React Flow has a built-in node type with that name and its own styling.
-const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox, databaseBox: DatabaseBox, table: TableNode };
+const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox, databaseBox: DatabaseBox, table: TableNode, planned: PlannedNode };
 
 type View =
   | { kind: 'groups' }
@@ -140,6 +141,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const centreOn = useRef<string | null>(null);
   /** The box last clicked on the map itself: selecting it doesn't move the view. */
   const clicked = useRef<string | null>(null);
+  /** The agent's plan, while it's shown on the map. */
+  const [plan, setPlan] = useState<PlanOverlay | null>(null);
+  /** The plan step whose boxes are lit; clicking the map puts it out. */
+  const [planStep, setPlanStep] = useState<number | null>(null);
+  /** The last "show on map" request that has been brought into view. */
+  const shownPlan = useRef<string | null>(null);
+  /** Which view `laid` was made for. */
+  const laidFor = useRef('');
 
   // Route list and groups; reloaded whenever the map changes.
   useEffect(() => {
@@ -162,8 +171,10 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       onEvent('map.focusRoute', ({ routeId }) => setView({ kind: 'route', id: routeId })),
       onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
       onEvent('map.focusDatabase', ({ databaseId }) => setView({ kind: 'schema', id: databaseId })),
+      onEvent('plan.overlay', setPlan),
       onEvent('selection.changed', ({ nodeId }) => {
         setSelected(nodeId);
+        if (nodeId) setPlanStep(null);
         // Something else selected (search, Inspector, editor): the expanded box closes.
         setExpanded((e) => (e === nodeId ? e : null));
         // Selected somewhere else (search, Inspector, routes list, editor): bring it into view.
@@ -171,6 +182,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         clicked.current = null;
       }),
     ];
+    void request('plan.getOverlay').then(setPlan);
     // Opening the map with something already selected: centre on it.
     request('selection.get').then(({ nodeId }) => {
       setSelected(nodeId);
@@ -332,6 +344,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         };
       }
       if (cancelled) return;
+      laidFor.current = `${encode(view)}|${showAll}`;
       setLaid(next);
       setLoading(false);
       requestAnimationFrame(() => {
@@ -403,7 +416,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     },
     [view],
   );
-  const nodes = useMemo<Node[]>(() => {
+  const viewNodes = useMemo<Node[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
       if (!groupFlow) return laid.nodes;
@@ -416,6 +429,54 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       return n.id === expanded ? grow(flowNode) : flowNode;
     });
   }, [laid, lit, selected, groupFlow, expanded, grow]);
+
+  // The plan on top: step numbers on its boxes and groups, placeholders for new ones, one step lit.
+  const nodes = useMemo<Node[]>(() => {
+    if (!plan || !laid) return viewNodes;
+    const steps = planSteps(plan.plan);
+    const badged = viewNodes.map((n): Node => {
+      const numbers = (n.type === 'featureGroup' ? steps.groups : steps.nodes).get(n.id);
+      return numbers ? { ...n, data: { ...n.data, planSteps: numbers } } : n;
+    });
+    const kind = view?.kind;
+    const planned = laid.mode === 'code' && (kind === 'all' || kind === 'group') ? plannedNodes(plan.plan, laid.nodes, view?.kind === 'group' ? view.id : null) : [];
+    const all: Node[] = [...badged, ...planned];
+    if (!planStep || lit || groupFlow) return all;
+    const { boxes, groups } = stepIds(plan.plan, planStep);
+    return all.map((n): Node => {
+      const on = boxes.has(n.id) || (n.type === 'featureGroup' && groups.has(n.id));
+      if (n.type === 'code' || n.type === 'table') return { ...n, data: { ...n.data, emphasis: on ? 'lit' : 'dim' } };
+      return { ...n, className: on ? 'fm-lit' : 'fm-dim' };
+    });
+  }, [viewNodes, plan, planStep, laid, view, lit, groupFlow]);
+
+  // "Show on map" from the chat: bring the step's boxes (or the whole plan's) into view, switching to
+  // Everything when this view doesn't have them all.
+  useEffect(() => {
+    if (!plan || !laid || !view || laidFor.current !== `${encode(view)}|${showAll}`) return;
+    const asked = `${plan.sessionId}:${plan.focusSeq}`;
+    if (shownPlan.current === asked) return;
+    const numbers = plan.focusStep ? [plan.focusStep] : plan.plan.steps.map((_, i) => i + 1);
+    const wanted = numbers.map((n) => stepIds(plan.plan, n));
+    const boxes = new Set(wanted.flatMap((w) => [...w.boxes]));
+    const groupIds = new Set(wanted.flatMap((w) => [...w.groups]));
+    const present = nodes.filter((n) => boxes.has(n.id) || (n.type === 'featureGroup' && groupIds.has(n.id)));
+    const complete = laid.mode === 'groups' ? present.length > 0 || boxes.size === 0 : [...boxes].every((id) => present.some((n) => n.id === id));
+    if (!complete && !(view.kind === 'all' && showAll)) {
+      setHistory([]);
+      setShowAll(true);
+      setView({ kind: 'all' });
+      return;
+    }
+    shownPlan.current = asked;
+    centreOn.current = null;
+    setExpanded(null);
+    setPlanStep(plan.focusStep);
+    if (selected) void request('selection.set', { nodeId: null });
+    requestAnimationFrame(() => {
+      if (present.length) void flow.fitView({ nodes: present.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.1, duration: 300 });
+    });
+  }, [plan, laid, view, showAll, nodes, selected, flow]);
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
@@ -526,6 +587,26 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           )}
         </select>
         <Search />
+        {plan && (
+          <span className="map-plan">
+            <select
+              value={planStep ?? ''}
+              onChange={(e) => void request('plan.showOnMap', { sessionId: plan.sessionId, step: e.target.value ? Number(e.target.value) : null })}
+              title="The agent's plan. Numbers on the boxes are its steps."
+            >
+              <option value="">{plan.plan.approved ? 'Plan' : 'Proposed plan'}: all steps</option>
+              {plan.plan.steps.map((s, i) => (
+                <option key={i} value={i + 1}>
+                  {i + 1}. {s.title}
+                  {s.status === 'done' ? ' ✓' : ''}
+                </option>
+              ))}
+            </select>
+            <button className="secondary" onClick={() => void request('plan.hide')} title="Take the plan off the map">
+              Hide plan
+            </button>
+          </span>
+        )}
         {view?.kind === 'all' && laid?.mode === 'code' && (laid.hidden > 0 || showAll) && (
           <label className="map-check" title="Functions that no route reaches, such as migrations, scripts or validators the framework calls">
             <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />
@@ -593,6 +674,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           onNodeClick={(event, n) => {
             // The second click of a double-click: the double-click opens the code instead.
             if (event.detail > 1) return;
+            // A box the plan will create has nothing to open yet.
+            if (n.type === 'planned') return;
+            setPlanStep(null);
             if (n.type === 'code' && (n as CodeFlowNode).data.node.kind === 'missing') return;
             // First click: the box shows its whole description and what it's connected to lights up.
             if (expanded !== n.id) {
@@ -617,6 +701,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             }
           }}
           onPaneClick={() => {
+            setPlanStep(null);
             setExpanded(null);
             void request('selection.set', { nodeId: null });
           }}
@@ -633,7 +718,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             pannable
             zoomable
             nodeClassName={(n) =>
-              n.type === 'featureGroup'
+              n.type === 'planned'
+                ? 'mini'
+                : n.type === 'featureGroup'
                 ? 'mini kind-group'
                 : n.type === 'databaseBox' || n.type === 'table'
                   ? 'mini kind-db'

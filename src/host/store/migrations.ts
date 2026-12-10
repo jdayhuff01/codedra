@@ -586,4 +586,12 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_llm_calls_session ON llm_calls (session_id);
     `,
   },
+  {
+    // Plan mode (2026-12-09, Phase 2 build step 4). Each session keeps the tool list it started with: the
+    // API rejects a conversation whose tools changed, and new tools arrive with new versions.
+    version: 9,
+    sql: /* sql */ `
+      ALTER TABLE agent_sessions ADD COLUMN tools_json TEXT;
+    `,
+  },
 ];

@@ -417,3 +417,136 @@ describe('records', () => {
     expect(kept.n).toBe(2);
   });
 });
+
+describe('plan mode', () => {
+  const plan = (over: Record<string, unknown> = {}) =>
+    call('exit_plan_mode', {
+      summary: 'Say hi instead of hello.',
+      steps: [{ title: 'Change the greeting', description: 'Edit greet.js.', new_boxes: [{ name: 'farewell', file: './greet.js' }] }],
+      ...over,
+    });
+
+  async function propose(): Promise<string> {
+    const id = await agent.start('Change the greeting', 'medium', true);
+    expect(await waitForPending(id)).toEqual({ kind: 'plan' });
+    return id;
+  }
+
+  it('starts read-only and says so to the model, not in the chat', async () => {
+    script = [use(edit(), call('run_command', { command: 'node greet.js' })), say('Right, planning first.')];
+    const id = await agent.start('Change the greeting', 'medium', true);
+    await agent.whenIdle(); // the command is refused outright, not put to the user
+
+    expect(view(id).mode).toBe('plan');
+    expect(tools(id).map((t) => t.status)).toEqual(['blocked_plan_mode', 'blocked_plan_mode']);
+    expect(results(1)[0].content).toMatch(/^Plan mode/);
+    expect(view(id).change).toBeNull();
+    expect(JSON.stringify(requests[0].messages[0])).toContain("You're in plan mode");
+    expect(view(id).items[0]).toEqual({ kind: 'user', text: 'Change the greeting' });
+  });
+
+  it('allows reading commands without making a worktree', async () => {
+    script = [use(call('run_command', { command: 'git status' })), say('Clean.')];
+    const id = await agent.start('Look', 'medium', true);
+    await agent.whenIdle();
+    expect(tools(id)[0].status).toBe('ok');
+    expect(git(root, 'worktree', 'list').split('\n')).toHaveLength(1);
+  });
+
+  it('waits for approval, then builds and ticks off steps', async () => {
+    script = [
+      use(plan()),
+      use(call('update_plan_step', { step: 1, status: 'in_progress' }), edit(), call('update_plan_step', { step: 1, status: 'done' })),
+      say('Done.'),
+    ];
+    const id = await propose();
+    expect(view(id).status).toBe('waiting_user');
+    expect(view(id).plan).toMatchObject({ approved: false, steps: [{ status: 'pending', boxes: [{ nodeId: null, filePath: 'greet.js' }] }] });
+    expect(agent.planOverlay()).toMatchObject({ sessionId: id, focusStep: null });
+
+    await agent.approvePlan(id);
+    await agent.whenIdle();
+    expect(results(1)[0].content).toContain('approved the plan');
+    expect(view(id)).toMatchObject({ mode: 'build', status: 'idle', plan: { approved: true, steps: [{ status: 'done' }] } });
+    expect(view(id).change?.files).toHaveLength(1);
+
+    // Applying the change takes the plan off the map.
+    await agent.applyChange(view(id).change!.id, false);
+    expect(agent.planOverlay()).toBeNull();
+  });
+
+  it('takes a reply as a comment on the plan and stays in plan mode', async () => {
+    script = [use(plan()), use(plan({ summary: 'Revised.' }))];
+    const id = await propose();
+    await agent.send(id, 'Say hey instead');
+    for (let i = 0; i < 500 && view(id).plan?.summary !== 'Revised.'; i++) await new Promise((r) => setTimeout(r, 10));
+    await waitForPending(id);
+
+    expect(view(id)).toMatchObject({ mode: 'plan', plan: { summary: 'Revised.', approved: false } });
+    expect(JSON.stringify(requests[1].messages.at(-2))).toContain("hasn't approved");
+    expect(requests[1].messages.at(-1)).toEqual({ role: 'user', content: [{ type: 'text', text: 'Say hey instead' }] });
+    agent.stop(id);
+  });
+
+  it('can still be approved after the agent was stopped', async () => {
+    script = [use(plan())];
+    const id = await propose();
+    agent.stop(id);
+    await agent.whenIdle();
+
+    script = [say('Building.')];
+    await agent.approvePlan(id);
+    await agent.whenIdle();
+    expect(view(id)).toMatchObject({ mode: 'build', plan: { approved: true } });
+    expect(JSON.stringify(requests[1].messages.at(-1))).toContain('The plan is approved');
+  });
+
+  it('rejects a plan that names a box that is not on the map', async () => {
+    script = [use(plan({ steps: [{ title: 'x', description: 'y', boxes: ['nope'] }] })), say('Let me look.')];
+    const id = await agent.start('Plan', 'medium', true);
+    await agent.whenIdle();
+    expect(results(1)[0].content).toContain('no boxes with these IDs: nope');
+    expect(view(id).plan).toBeNull();
+  });
+
+  it('checks the shape of each step', async () => {
+    script = [use(plan({ steps: [{ title: 'x' }] })), say('Oops.')];
+    await agent.start('Plan', 'medium', true);
+    await agent.whenIdle();
+    expect(results(1)[0].content).toBe('Error: "steps[0].description" is required.');
+  });
+
+  it('lets the agent choose plan mode itself', async () => {
+    script = [use(call('enter_plan_mode', {}), edit()), say('Planning.')];
+    const id = await run();
+    expect(view(id).mode).toBe('plan');
+    expect(tools(id).map((t) => t.status)).toEqual(['ok', 'blocked_plan_mode']);
+  });
+
+  it('sends the plan again after the conversation is summarized', async () => {
+    script = [
+      use(plan()),
+      { content: [{ type: 'compaction', content: 'Summary.', encrypted_content: null }, call('list_dir', { path: '.' })], stop: 'tool_use' },
+      say('Done.'),
+    ];
+    const id = await propose();
+    await agent.approvePlan(id);
+    await agent.whenIdle();
+    const sent = JSON.stringify(requests[2].messages.at(-1));
+    expect(sent).toContain('The approved plan, with progress so far');
+    expect(view(id).items.some((i) => i.kind === 'user' && i.text.includes('approved plan'))).toBe(false);
+  });
+
+  it('keeps the tool list a session started with', async () => {
+    script = [say('Hi.'), say('Again.')];
+    const id = await run();
+    // A session from before tool lists were saved.
+    store.sql.run('UPDATE agent_sessions SET tools_json = NULL WHERE id = ?', [id]);
+    await agent.send(id, 'Again');
+    await agent.whenIdle();
+    const names = (r: MessageCreateParamsNonStreaming) => r.tools!.map((t) => ('name' in t ? t.name : ''));
+    expect(names(requests[0])).toContain('exit_plan_mode');
+    expect(names(requests[1])).toHaveLength(11);
+    expect(names(requests[1])).not.toContain('exit_plan_mode');
+  });
+});

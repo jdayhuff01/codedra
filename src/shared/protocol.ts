@@ -536,7 +536,14 @@ export interface RequestMap {
   'agent.getState': { payload: void; result: AgentState };
   'agent.listSessions': { payload: void; result: AgentSessionSummary[] };
   'agent.getSession': { payload: { sessionId: string }; result: AgentSessionView | null };
-  'agent.start': { payload: { prompt: string; effort: AgentEffort }; result: { sessionId: string } };
+  /** `planFirst`: start in plan mode, so nothing changes until the user approves a plan. */
+  'agent.start': { payload: { prompt: string; effort: AgentEffort; planFirst: boolean }; result: { sessionId: string } };
+  'agent.approvePlan': { payload: { sessionId: string }; result: void };
+  /** Opens the map with this session's plan on it. `step` (from 1) highlights that step's boxes. */
+  'plan.showOnMap': { payload: { sessionId: string; step: number | null }; result: void };
+  /** The plan the map is showing, if any. */
+  'plan.getOverlay': { payload: void; result: PlanOverlay | null };
+  'plan.hide': { payload: void; result: void };
   /** A message to a session. While the agent is working it is added at its next turn. */
   'agent.send': { payload: { sessionId: string; text: string }; result: void };
   'agent.stop': { payload: { sessionId: string }; result: void };
@@ -591,6 +598,8 @@ export interface EventMap {
   'agent.delta': { sessionId: string; kind: 'text' | 'note' | 'reset'; text: string };
   /** Something about a session changed (a message, a tool call, its status, its change): fetch it again. */
   'agent.updated': { sessionId: string };
+  /** The plan on the map changed (a new plan, a step ticked, or it was hidden). */
+  'plan.overlay': PlanOverlay | null;
 }
 
 export type AgentEffort = 'low' | 'medium' | 'high' | 'xhigh';
@@ -625,8 +634,45 @@ export type AgentItem =
   | { kind: 'note'; text: string }
   | { kind: 'tool'; id: string; tool: string; title: string; status: ToolCallStatus; preview: string | null };
 
+export type PlanStepStatus = 'pending' | 'in_progress' | 'done' | 'skipped';
+
+/** A box a plan step touches. */
+export interface PlanBox {
+  /** The box on the map, or null for one the step will create. */
+  nodeId: string | null;
+  name: string;
+  filePath: string | null;
+  groupId: string | null;
+}
+
+export interface PlanStep {
+  title: string;
+  description: string;
+  status: PlanStepStatus;
+  /** What the agent said when it marked the step. */
+  note: string | null;
+  boxes: PlanBox[];
+}
+
+export interface AgentPlan {
+  summary: string;
+  approved: boolean;
+  steps: PlanStep[];
+}
+
+export interface PlanOverlay {
+  sessionId: string;
+  plan: AgentPlan;
+  /** The step to highlight, counting from 1. */
+  focusStep: number | null;
+  /** Goes up each time the user asks to look at a step, so asking twice works. */
+  focusSeq: number;
+}
+
 /** What the agent is waiting for. */
 export type AgentPending =
+  /** A proposed plan, to approve or comment on. */
+  | { kind: 'plan' }
   | { kind: 'permission'; toolCallId: string; command: string; reason: string; canRemember: boolean; prefixes: string[] }
   | { kind: 'budget'; spentUsd: number; budgetUsd: number; addUsd: number }
   | { kind: 'turns'; turns: number };
@@ -653,6 +699,9 @@ export interface AgentSessionView {
   error: string | null;
   model: string;
   effort: AgentEffort;
+  /** In `plan` mode the agent can read but not change anything. */
+  mode: 'plan' | 'build';
+  plan: AgentPlan | null;
   costUsd: number;
   budgetUsd: number;
   items: AgentItem[];

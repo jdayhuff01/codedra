@@ -7,10 +7,11 @@ import type { BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/message
 import type { FileTools, ToolOutput } from './fileTools';
 import type { MapTools } from './mapTools';
 
-interface Property {
-  type: 'string' | 'integer';
-  description: string;
-}
+type Property =
+  | { type: 'string'; description: string; enum?: string[] }
+  | { type: 'integer'; description: string }
+  | { type: 'array'; description: string; items: Property }
+  | { type: 'object'; description: string; properties: Record<string, Property>; required: string[]; additionalProperties: false };
 
 interface ToolDefinition {
   name: string;
@@ -23,6 +24,28 @@ interface ToolDefinition {
 
 const text = (description: string): Property => ({ type: 'string', description });
 const int = (description: string): Property => ({ type: 'integer', description });
+const list = (description: string, items: Property): Property => ({ type: 'array', description, items });
+const object = (description: string, properties: Record<string, Property>, required: string[]): Property => ({
+  type: 'object',
+  description,
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+const PLAN_STEP = object(
+  'One step of the plan.',
+  {
+    title: text('A few words, e.g. "Add the health route".'),
+    description: text('What will change and why, in a sentence or two.'),
+    boxes: list('IDs of the map boxes this step changes.', text('A box ID.')),
+    new_boxes: list(
+      'Functions, routes, screens or tables this step will create.',
+      object('A box that does not exist yet.', { name: text('Its name, e.g. "GET /health".'), file: text('The file it will go in.') }, ['name', 'file']),
+    ),
+  },
+  ['title', 'description'],
+);
 
 const COMMAND_SHELL =
   process.platform === 'win32'
@@ -118,6 +141,34 @@ const DEFINITIONS: readonly ToolDefinition[] = [
     required: ['command'],
     readOnly: false,
   },
+  {
+    name: 'enter_plan_mode',
+    description: 'Switch to plan mode: read-only until the user approves a plan. Use it before a large or unclear change. You may already be in it.',
+    properties: {},
+    required: [],
+    readOnly: false,
+  },
+  {
+    name: 'exit_plan_mode',
+    description: 'In plan mode, show the user your plan and wait for them to approve it or ask for changes. Look up the boxes it touches with the map tools first.',
+    properties: {
+      summary: text('What the change does, in two or three sentences.'),
+      steps: list('The steps in order.', PLAN_STEP),
+    },
+    required: ['summary', 'steps'],
+    readOnly: false,
+  },
+  {
+    name: 'update_plan_step',
+    description: "Record progress on the approved plan, so the user can follow along. Mark a step in_progress when you start it and done when it's finished.",
+    properties: {
+      step: int("The step's number, counting from 1."),
+      status: { type: 'string', description: 'The new status.', enum: ['in_progress', 'done', 'skipped'] },
+      note: text('Anything worth saying, e.g. why it was skipped.'),
+    },
+    required: ['step', 'status'],
+    readOnly: false,
+  },
 ];
 
 export const AGENT_TOOLS: BetaTool[] = DEFINITIONS.map((d) => ({
@@ -128,6 +179,12 @@ export const AGENT_TOOLS: BetaTool[] = DEFINITIONS.map((d) => ({
   input_schema: { type: 'object', properties: d.properties, required: d.required, additionalProperties: false },
 }));
 
+/** Sessions started before their tool list was saved had only these. */
+const ORIGINAL_TOOLS = new Set([
+  'map_search', 'map_get_node', 'map_get_flow', 'map_impact', 'read_file', 'list_dir', 'glob', 'grep', 'edit_file', 'write_file', 'run_command',
+]);
+export const originalTools = (): BetaTool[] => AGENT_TOOLS.filter((t) => ORIGINAL_TOOLS.has(t.name));
+
 export function isReadOnlyTool(name: string): boolean {
   return DEFINITIONS.find((d) => d.name === name)?.readOnly ?? false;
 }
@@ -137,18 +194,48 @@ export function checkInput(name: string, input: unknown): string | null {
   const definition = DEFINITIONS.find((d) => d.name === name);
   if (!definition) return `There is no tool called ${name}.`;
   if (!input || typeof input !== 'object' || Array.isArray(input)) return 'The input must be a JSON object.';
-  const given = input as Record<string, unknown>;
-  for (const key of definition.required) {
-    if (given[key] === undefined || given[key] === null) return `"${key}" is required.`;
+  return checkObject(input as Record<string, unknown>, definition.properties, definition.required, name, '');
+}
+
+function checkObject(
+  given: Record<string, unknown>,
+  properties: Record<string, Property>,
+  required: readonly string[],
+  tool: string,
+  at: string,
+): string | null {
+  for (const key of required) {
+    if (given[key] === undefined || given[key] === null) return `"${at}${key}" is required.`;
   }
   for (const [key, value] of Object.entries(given)) {
-    const property = definition.properties[key];
-    if (!property) return `"${key}" isn't an input of ${name}.`;
-    if (value === null && !definition.required.includes(key)) continue;
-    if (property.type === 'string' && typeof value !== 'string') return `"${key}" must be a string.`;
-    if (property.type === 'integer' && !Number.isInteger(value)) return `"${key}" must be a whole number.`;
+    const property = properties[key];
+    if (!property) return `"${at}${key}" isn't an input of ${tool}.`;
+    if (value === null && !required.includes(key)) continue;
+    const problem = checkValue(value, property, tool, `${at}${key}`);
+    if (problem) return problem;
   }
   return null;
+}
+
+function checkValue(value: unknown, property: Property, tool: string, at: string): string | null {
+  switch (property.type) {
+    case 'string':
+      if (typeof value !== 'string') return `"${at}" must be a string.`;
+      return property.enum && !property.enum.includes(value) ? `"${at}" must be one of: ${property.enum.join(', ')}.` : null;
+    case 'integer':
+      return Number.isInteger(value) ? null : `"${at}" must be a whole number.`;
+    case 'array': {
+      if (!Array.isArray(value)) return `"${at}" must be a list.`;
+      for (const [i, item] of value.entries()) {
+        const problem = checkValue(item, property.items, tool, `${at}[${i}]`);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    case 'object':
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return `"${at}" must be an object.`;
+      return checkObject(value as Record<string, unknown>, property.properties, property.required, tool, `${at}.`);
+  }
 }
 
 export interface ToolHandlers {
@@ -213,6 +300,12 @@ export function toolTitle(name: string, input: unknown): string {
       return `Write ${v('path')}`;
     case 'run_command':
       return `Run ${v('command')}`;
+    case 'enter_plan_mode':
+      return 'Switch to plan mode';
+    case 'exit_plan_mode':
+      return 'Propose a plan';
+    case 'update_plan_step':
+      return `Plan step ${String(i.step ?? '')}: ${v('status').replace('_', ' ')}`;
     default:
       return name;
   }

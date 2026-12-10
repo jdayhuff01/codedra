@@ -4,12 +4,14 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { memo } from 'react';
 import type { MapNode, SchemaColumnView } from '../../../src/shared/protocol';
 import { TABLE_MAX_COLUMNS, tableSize } from './kinds';
+import { PlanBadges } from './plan';
 
 export type TableNodeData = {
   node: MapNode;
   emphasis: 'none' | 'selected' | 'lit' | 'dim';
   expanded?: boolean;
   hint?: string | null;
+  planSteps?: number[];
 };
 export type TableFlowNode = Node<TableNodeData, 'table'>;
 
@@ -27,6 +29,8 @@ function TableNodeView({ data }: NodeProps<TableFlowNode>) {
         : null;
 
   return (
+    <>
+    <PlanBadges steps={data.planSteps} />
     <div
       className={`fm-node fm-table kind-db emphasis-${emphasis}${expanded ? ' expanded' : ''}`}
       style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}
@@ -68,6 +72,7 @@ function TableNodeView({ data }: NodeProps<TableFlowNode>) {
       {expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
+    </>
   );
 }
 

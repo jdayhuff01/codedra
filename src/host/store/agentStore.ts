@@ -1,9 +1,9 @@
 // Database reads and writes for the agent (Phase 2 spec §7): sessions, their conversation, tool calls,
 // changes and the commands the user always allows in this project.
 import { randomUUID } from 'node:crypto';
-import type { BetaMessageParam } from '@anthropic-ai/sdk/resources/beta/messages/messages';
+import type { BetaMessageParam, BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { Database } from 'node-sqlite3-wasm';
-import type { AgentEffort, AgentStatus, ChangedFileInfo, ToolCallStatus } from '../../shared/protocol';
+import type { AgentEffort, AgentPlan, AgentStatus, ChangedFileInfo, ToolCallStatus } from '../../shared/protocol';
 import { now } from './store';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
@@ -24,6 +24,10 @@ export interface SessionRow {
   effort: AgentEffort;
   /** The system prompt, frozen when the session started: changing it would break the conversation so far. */
   system: string[];
+  /** The tools it started with, frozen like the system prompt. Null for sessions from before they were saved. */
+  tools: BetaTool[] | null;
+  mode: 'plan' | 'build';
+  plan: AgentPlan | null;
   costUsd: number;
   budgetUsd: number;
   createdAt: string;
@@ -64,13 +68,23 @@ export class AgentStore {
 
   // ---- sessions ----
 
-  createSession(session: { projectId: string; title: string; model: string; effort: AgentEffort; system: string[]; budgetUsd: number }): SessionRow {
+  createSession(session: {
+    projectId: string;
+    title: string;
+    model: string;
+    effort: AgentEffort;
+    system: string[];
+    tools: BetaTool[];
+    mode: 'plan' | 'build';
+    budgetUsd: number;
+  }): SessionRow {
     const id = randomUUID();
     const at = now();
     this.db.run(
-      `INSERT INTO agent_sessions (id, project_id, title, model, status, base_effort, effort, system_json, budget_usd, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?)`,
-      [id, session.projectId, session.title, session.model, session.effort, session.effort, JSON.stringify(session.system), session.budgetUsd, at, at],
+      `INSERT INTO agent_sessions (id, project_id, title, model, mode, status, base_effort, effort, system_json, tools_json, budget_usd, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?)`,
+      [id, session.projectId, session.title, session.model, session.mode, session.effort, session.effort, JSON.stringify(session.system),
+        JSON.stringify(session.tools), session.budgetUsd, at, at],
     );
     return this.session(id)!;
   }
@@ -95,6 +109,14 @@ export class AgentStore {
 
   setEffort(id: string, effort: AgentEffort): void {
     this.db.run('UPDATE agent_sessions SET effort = ? WHERE id = ?', [effort, id]);
+  }
+
+  setMode(id: string, mode: 'plan' | 'build'): void {
+    this.db.run('UPDATE agent_sessions SET mode = ? WHERE id = ?', [mode, id]);
+  }
+
+  setPlan(id: string, plan: AgentPlan): void {
+    this.db.run('UPDATE agent_sessions SET plan_json = ? WHERE id = ?', [JSON.stringify(plan), id]);
   }
 
   setBudget(id: string, budgetUsd: number): void {
@@ -246,6 +268,9 @@ function toSession(r: Row): SessionRow {
     baseEffort: String(r.base_effort) as AgentEffort,
     effort: String(r.effort) as AgentEffort,
     system: JSON.parse(String(r.system_json)) as string[],
+    tools: r.tools_json === null ? null : (JSON.parse(String(r.tools_json)) as BetaTool[]),
+    mode: String(r.mode) as SessionRow['mode'],
+    plan: r.plan_json === null ? null : (JSON.parse(String(r.plan_json)) as AgentPlan),
     costUsd: Number(r.cost_usd),
     budgetUsd: Number(r.budget_usd),
     createdAt: String(r.created_at),

@@ -4,6 +4,7 @@ import { memo } from 'react';
 import type { MapNode } from '../../../src/shared/protocol';
 import { GROUP_COLORS } from './GroupNode';
 import { fileLine, KIND_LABEL, KIND_TAG, nodeSize, paramsLine } from './kinds';
+import { PlanBadges } from './plan';
 
 export type CodeNodeData = {
   node: MapNode;
@@ -16,6 +17,8 @@ export type CodeNodeData = {
   /** Clicked once: the box grows to show its whole description, and `hint` says what a second click does. */
   expanded?: boolean;
   hint?: string | null;
+  /** The agent's plan steps that touch this box. */
+  planSteps?: number[];
 };
 
 export type CodeFlowNode = Node<CodeNodeData, 'code'>;
@@ -46,6 +49,8 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   const plainBox = node.kind !== 'route' && node.kind !== 'db' && node.kind !== 'external' && node.kind !== 'missing';
 
   return (
+    <>
+    <PlanBadges steps={data.planSteps} />
     <div
       className={`fm-node kind-${node.kind} emphasis-${emphasis}${context ? ' context' : ''}${expanded ? ' expanded' : ''}`}
       style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}
@@ -100,6 +105,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
       {expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </div>
+    </>
   );
 }
 
