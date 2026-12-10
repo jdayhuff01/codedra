@@ -5,6 +5,8 @@ import { existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import type { DescriptionsState, EventMap, EventType, ScanStage, Screen } from './shared/protocol';
+import { AgentService } from './host/agent/service';
+import { AgentViewProvider } from './host/agentView';
 import { agentPrompt, buildHandoff, saveHandoff } from './host/handoff';
 import { InspectorViewProvider } from './host/inspectorView';
 import { CodedraPanel, type ShowOptions } from './host/panel';
@@ -230,6 +232,7 @@ export function activate(context: vscode.ExtensionContext): void {
     rescan: () => ui.startScan(context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, [])),
     updateDescriptions: () => void updateDescriptions(),
     descriptionsState,
+    openSetup: () => show('setup'),
     claudeAvailable,
     sendHandoff: async (targetId, prompt) => {
       const w = requireWs();
@@ -270,6 +273,9 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     routesView,
     vscode.window.registerWebviewViewProvider(InspectorViewProvider.viewId, inspector, { webviewOptions: { retainContextWhenHidden: true } }),
+    vscode.window.registerWebviewViewProvider(AgentViewProvider.viewId, new AgentViewProvider(context.extensionUri, router), {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
     vscode.commands.registerCommand('codedra.open', () => show(hasMap() ? 'map' : 'welcome')),
     vscode.commands.registerCommand('codedra.scan', async () => show((await settings.getApiKey()) ? 'preflight' : 'setup')),
     vscode.commands.registerCommand('codedra.rescan', () => {
@@ -436,12 +442,33 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
     onError: hooks.onUpdaterError,
     onProgress: hooks.onUpdaterProgress,
   });
-  workspace = { store, reader, project, scans, updater };
+  const agent = new AgentService({
+    store,
+    projectId: project.id,
+    projectName: project.name,
+    root: rootPath,
+    storageDir,
+    llm: async () => {
+      const apiKey = await settings.getApiKey();
+      return apiKey
+        ? { transport: LlmClient.anthropicTransport(apiKey), streamTransport: LlmClient.anthropicStreamTransport(apiKey), model: settings.agentModel() }
+        : null;
+    },
+    settings: {
+      effort: () => settings.agentEffort(),
+      budgetUsd: () => settings.agentBudgetUsd(),
+      secretPatterns: () => settings.secretFiles(),
+    },
+    emit: hooks.emit,
+  });
+  void agent.init().catch((err) => console.warn('Codedra: could not tidy up after earlier agent sessions', err));
+  workspace = { store, reader, project, scans, updater, agent };
   return workspace;
 }
 
 function closeWorkspace(): void {
   workspace?.updater.dispose();
+  workspace?.agent.dispose();
   workspace?.store.close();
   workspace = null;
 }

@@ -133,11 +133,19 @@ export class LlmStore {
   logCall(projectId: string, scanId: string | null, r: LlmCallRecord): void {
     this.db.run(
       `INSERT INTO llm_calls (id, project_id, scan_id, purpose, target_id, provider, model, input_tokens, output_tokens,
-         cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, status, error, created_at)
-       VALUES (?, ?, ?, ?, ?, 'anthropic', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, status, error, created_at, session_id)
+       VALUES (?, ?, ?, ?, ?, 'anthropic', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [randomUUID(), projectId, scanId, r.purpose, r.targetId, r.model, r.usage.inputTokens, r.usage.outputTokens,
-        r.usage.cacheReadTokens, r.usage.cacheWriteTokens, r.costUsd, r.latencyMs, r.status, r.error, now()],
+        r.usage.cacheReadTokens, r.usage.cacheWriteTokens, r.costUsd, r.latencyMs, r.status, r.error, now(), r.sessionId ?? null],
     );
+    if (r.sessionId) {
+      this.db.run(
+        `UPDATE agent_sessions SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,
+           cache_read_tokens = cache_read_tokens + ?, cache_write_tokens = cache_write_tokens + ?, cost_usd = cost_usd + ?
+         WHERE id = ?`,
+        [r.usage.inputTokens, r.usage.outputTokens, r.usage.cacheReadTokens, r.usage.cacheWriteTokens, r.costUsd, r.sessionId],
+      );
+    }
     if (scanId) {
       this.db.run(
         `UPDATE scans SET input_tokens = input_tokens + ?, output_tokens = output_tokens + ?,

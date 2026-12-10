@@ -530,6 +530,27 @@ export interface RequestMap {
   'map.showDatabase': { payload: { databaseId: string }; result: void };
   /** Opens the map, centred on the current selection. */
   'map.showMap': { payload: void; result: void };
+
+  // The agent (Phase 2 spec §9b).
+  /** Whether the agent can start, and if not, why. */
+  'agent.getState': { payload: void; result: AgentState };
+  'agent.listSessions': { payload: void; result: AgentSessionSummary[] };
+  'agent.getSession': { payload: { sessionId: string }; result: AgentSessionView | null };
+  'agent.start': { payload: { prompt: string; effort: AgentEffort }; result: { sessionId: string } };
+  /** A message to a session. While the agent is working it is added at its next turn. */
+  'agent.send': { payload: { sessionId: string; text: string }; result: void };
+  'agent.stop': { payload: { sessionId: string }; result: void };
+  'agent.answerPermission': { payload: { toolCallId: string; answer: PermissionAnswer }; result: void };
+  /** Carry on after a budget or turn-limit pause. */
+  'agent.continue': { payload: { sessionId: string }; result: void };
+  'agent.setEffort': { payload: { sessionId: string; effort: AgentEffort }; result: void };
+  /** `git init` and a first commit, for a folder that isn't a repository yet. */
+  'agent.setUpGit': { payload: void; result: void };
+  /** Opens the Setup screen (to add an API key). */
+  'agent.openSetup': { payload: void; result: void };
+  /** Copies the change onto the user's files. With conflicts and `allowConflicts` false, nothing is written. */
+  'change.apply': { payload: { changeId: string; allowConflicts: boolean }; result: ApplyChangeResult };
+  'change.discard': { payload: { changeId: string }; result: void };
 }
 
 export type RequestType = keyof RequestMap;
@@ -563,6 +584,89 @@ export interface EventMap {
   'map.focusDatabase': { databaseId: string };
   /** The Update button's state: how many boxes are out of date, and whether an update is running. */
   'descriptions.state': DescriptionsState;
+  /**
+   * The agent's reply as it is written. `note` is a progress note between tool calls. `reset` means the
+   * reply is being asked for again, so what has arrived so far should be dropped.
+   */
+  'agent.delta': { sessionId: string; kind: 'text' | 'note' | 'reset'; text: string };
+  /** Something about a session changed (a message, a tool call, its status, its change): fetch it again. */
+  'agent.updated': { sessionId: string };
+}
+
+export type AgentEffort = 'low' | 'medium' | 'high' | 'xhigh';
+
+/** `waiting_user`: it needs an answer (a command to approve, or whether to carry on). */
+export type AgentStatus = 'running' | 'waiting_user' | 'idle' | 'stopped' | 'failed';
+
+export type ToolCallStatus = 'running' | 'ok' | 'error' | 'denied' | 'blocked_plan_mode' | 'cancelled';
+
+export type PermissionAnswer = 'once' | 'always' | 'deny';
+
+export interface AgentState {
+  /** Why the agent can't start, or null when it can. */
+  problem: 'no_workspace' | 'no_api_key' | 'no_repository' | 'no_commits' | null;
+  /** The effort a new session starts with. */
+  defaultEffort: AgentEffort;
+}
+
+export interface AgentSessionSummary {
+  id: string;
+  title: string;
+  status: AgentStatus;
+  costUsd: number;
+  updatedAt: string;
+}
+
+/** One entry in the chat, oldest first. */
+export type AgentItem =
+  | { kind: 'user'; text: string }
+  | { kind: 'assistant'; text: string }
+  /** A progress note the model wrote between tool calls. */
+  | { kind: 'note'; text: string }
+  | { kind: 'tool'; id: string; tool: string; title: string; status: ToolCallStatus; preview: string | null };
+
+/** What the agent is waiting for. */
+export type AgentPending =
+  | { kind: 'permission'; toolCallId: string; command: string; reason: string; canRemember: boolean; prefixes: string[] }
+  | { kind: 'budget'; spentUsd: number; budgetUsd: number; addUsd: number }
+  | { kind: 'turns'; turns: number };
+
+export interface ChangedFileInfo {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  added: number;
+  removed: number;
+}
+
+export interface AgentChangeView {
+  id: string;
+  files: ChangedFileInfo[];
+  linesAdded: number;
+  linesRemoved: number;
+}
+
+export interface AgentSessionView {
+  id: string;
+  title: string;
+  status: AgentStatus;
+  /** Why it failed or stopped early. */
+  error: string | null;
+  model: string;
+  effort: AgentEffort;
+  costUsd: number;
+  budgetUsd: number;
+  items: AgentItem[];
+  pending: AgentPending | null;
+  /** Messages sent while it was working, not yet read. */
+  queued: string[];
+  /** The open change, if it has edited anything that isn't applied or discarded yet. */
+  change: AgentChangeView | null;
+}
+
+export interface ApplyChangeResult {
+  status: 'applied' | 'conflicts';
+  /** Files the user and the agent both changed. */
+  conflicts: string[];
 }
 
 export interface HandoffPreview {

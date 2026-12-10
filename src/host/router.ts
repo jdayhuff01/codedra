@@ -1,5 +1,6 @@
 // Webview -> extension host request handlers (spec §3b).
 import type { DescriptionsState, HandoffSent, ProjectStatus, RequestEnvelope, RequestMap, RequestPayload, RequestType } from '../shared/protocol';
+import type { AgentService } from './agent/service';
 import { buildHandoff } from './handoff';
 import { testConnection } from './llm/anthropic';
 import type { IncrementalUpdater } from './scan/incremental';
@@ -16,6 +17,7 @@ export interface WorkspaceServices {
   project: ProjectRow;
   scans: ScanService;
   updater: IncrementalUpdater;
+  agent: AgentService;
 }
 
 /** Things only the extension (VS Code UI) can do. */
@@ -38,6 +40,8 @@ export interface UiActions {
   sendHandoff(targetId: string, prompt: string): Promise<HandoffSent>;
   /** Is the `claude` command installed? */
   claudeAvailable(): Promise<boolean>;
+  /** Opens the Setup screen. */
+  openSetup(): void;
   /** Starts a scan with these excludes and remembers them for Rescan. */
   startScan(exclude: string[]): string;
   rescan(): string;
@@ -136,6 +140,23 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
 
     'selection.set': (payload) => ui.setSelection(payload.nodeId),
     'selection.get': () => ({ nodeId: ui.getSelection() }),
+
+    'agent.getState': () => {
+      const ws = workspace();
+      return ws ? ws.agent.getState() : { problem: 'no_workspace', defaultEffort: settings.agentEffort() };
+    },
+    'agent.listSessions': () => workspace()?.agent.listSessions() ?? [],
+    'agent.getSession': (payload) => requireWorkspace().agent.getSession(payload.sessionId),
+    'agent.start': async (payload) => ({ sessionId: await requireWorkspace().agent.start(payload.prompt, payload.effort) }),
+    'agent.send': (payload) => requireWorkspace().agent.send(payload.sessionId, payload.text),
+    'agent.stop': (payload) => requireWorkspace().agent.stop(payload.sessionId),
+    'agent.answerPermission': (payload) => requireWorkspace().agent.answerPermission(payload.toolCallId, payload.answer),
+    'agent.continue': (payload) => requireWorkspace().agent.continueRun(payload.sessionId),
+    'agent.setEffort': (payload) => requireWorkspace().agent.setEffort(payload.sessionId, payload.effort),
+    'agent.setUpGit': () => requireWorkspace().agent.setUpGit(),
+    'agent.openSetup': () => ui.openSetup(),
+    'change.apply': (payload) => requireWorkspace().agent.applyChange(payload.changeId, payload.allowConflicts),
+    'change.discard': (payload) => requireWorkspace().agent.discardChange(payload.changeId),
   };
 
   return async (request: RequestEnvelope): Promise<unknown> => {

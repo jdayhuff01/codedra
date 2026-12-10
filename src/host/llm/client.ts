@@ -13,15 +13,30 @@ import { costUsd, type TokenUsage } from './pricing';
 
 export type LlmPurpose =
   | 'brief' | 'gap_fill' | 'describe_node' | 'describe_group' | 'describe_flow' | 'impact_review' | 'group_features'
-  | 'describe_screen';
-export type Effort = 'low' | 'medium' | 'high';
+  | 'describe_screen' | 'agent' | 'agent_title';
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh';
 
 /** Sends one request. Swapped for a fake in tests, and for the gateway in Phase 2. */
 export type Transport = (params: MessageCreateParamsNonStreaming, options: { signal?: AbortSignal }) => Promise<BetaMessage>;
 
+export interface StreamHandlers {
+  /** A piece of the reply as it is written. */
+  onText?: (delta: string) => void;
+  /** A piece of a progress note the model writes between tool calls. */
+  onThinking?: (delta: string) => void;
+}
+
+/** Sends one request with streaming and resolves with the finished message. */
+export type StreamTransport = (
+  params: MessageCreateParamsNonStreaming,
+  options: { signal?: AbortSignal } & StreamHandlers,
+) => Promise<BetaMessage>;
+
 export interface LlmCallRecord {
   purpose: LlmPurpose;
   targetId: string | null;
+  /** The agent session the call belongs to. */
+  sessionId?: string | null;
   model: string;
   usage: TokenUsage;
   costUsd: number;
@@ -43,12 +58,21 @@ export interface LlmRequest {
   signal?: AbortSignal;
   /** Also cache the conversation so far (agent loops, where each turn resends the previous ones). */
   cacheConversation?: boolean;
+  sessionId?: string | null;
+  /** Let the API summarize earlier context when the conversation gets large (server-side compaction). */
+  compaction?: boolean;
+  /** Return the model's notes between tool calls instead of empty thinking blocks. Not every model has this. */
+  progressUpdates?: boolean;
+  /** The conversation may hold effort changes (system messages with `output_config`). */
+  effortChanges?: boolean;
 }
 
 /** The model declined the request (stop_reason "refusal"), even after the server-side fallback. */
 export class LlmRefusalError extends Error {}
 /** The reply hit max_tokens, so structured output can't be trusted. */
 export class LlmTruncatedError extends Error {}
+/** The stream couldn't be put back together (e.g. a tool input that isn't JSON). Asking again usually works. */
+export class LlmBadStreamError extends Error {}
 /**
  * A problem that will fail every call (bad key, no access to the model, no credit): the scan stops
  * instead of failing hundreds of calls one by one.
@@ -63,6 +87,9 @@ export class LlmCancelledError extends Error {
 // Server-side refusal fallback: on a policy decline the API re-runs the request on a fallback model
 // chosen by refusal category. Models without fallback support run the request on their own.
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
+const COMPACTION_BETA = 'compact-2026-01-12';
+const PROGRESS_UPDATES_BETA = 'thinking-display-updates-2026-08-18';
+const EFFORT_CHANGE_BETA = 'mid-conversation-output-config-2026-07-01';
 
 export class LlmClient {
   private active = 0;
@@ -72,6 +99,7 @@ export class LlmClient {
     private readonly transport: Transport,
     private readonly onCall: (record: LlmCallRecord) => void,
     private readonly concurrency = 4,
+    private readonly streamTransport?: StreamTransport,
   ) {}
 
   /** A transport that calls the Anthropic API with the user's key. */
@@ -80,7 +108,33 @@ export class LlmClient {
     return (params, options) => client.beta.messages.create(params, { signal: options.signal });
   }
 
+  /** The streaming transport, used by the agent. */
+  static anthropicStreamTransport(apiKey: string): StreamTransport {
+    const client = new Anthropic({ apiKey, maxRetries: 4, timeout: 10 * 60_000 });
+    return (params, options) => {
+      const stream = client.beta.messages.stream(params, { signal: options.signal });
+      if (options.onText) stream.on('text', options.onText);
+      if (options.onThinking) stream.on('thinking', options.onThinking);
+      return stream.finalMessage();
+    };
+  }
+
   async request(req: LlmRequest, outputSchema?: Record<string, unknown>): Promise<BetaMessage> {
+    return this.call(req, outputSchema, (params) => this.transport(params, { signal: req.signal }));
+  }
+
+  /** Like `request`, but the reply arrives piece by piece through `handlers`. Resolves with the whole message. */
+  async stream(req: LlmRequest, handlers: StreamHandlers = {}): Promise<BetaMessage> {
+    const transport = this.streamTransport;
+    if (!transport) throw new Error('This client has no streaming transport.');
+    return this.call(req, undefined, (params) => transport(params, { signal: req.signal, ...handlers }));
+  }
+
+  private async call(
+    req: LlmRequest,
+    outputSchema: Record<string, unknown> | undefined,
+    send: (params: MessageCreateParamsNonStreaming) => Promise<BetaMessage>,
+  ): Promise<BetaMessage> {
     await this.acquire(req.signal);
     const started = Date.now();
     const system: BetaTextBlockParam[] = req.system.map((text, i) => ({
@@ -97,27 +151,35 @@ export class LlmClient {
       output_config: { effort: req.effort, ...(outputSchema ? { format: { type: 'json_schema', schema: outputSchema } } : {}) },
       ...(req.tools ? { tools: req.tools } : {}),
       ...(req.cacheConversation ? { cache_control: { type: 'ephemeral' as const } } : {}),
-      betas: [FALLBACK_BETA],
+      ...(req.compaction ? { context_management: { edits: [{ type: 'compact_20260112' as const }] } } : {}),
+      ...(req.progressUpdates ? { thinking: { type: 'adaptive' as const, display: 'updates' as const } } : {}),
+      betas: [
+        FALLBACK_BETA,
+        ...(req.compaction ? [COMPACTION_BETA] : []),
+        ...(req.progressUpdates ? [PROGRESS_UPDATES_BETA] : []),
+        ...(req.effortChanges ? [EFFORT_CHANGE_BETA] : []),
+      ],
       fallbacks: 'default',
     };
     let message: BetaMessage | null = null;
     let error: unknown = null;
     try {
-      message = await this.transport(params, { signal: req.signal });
+      message = await send(params);
       return message;
     } catch (err) {
       error = err;
       throw this.classify(err, req.signal);
     } finally {
       this.release();
-      const usage = usageOf(message);
       const model = message?.model ?? req.model;
+      const { usage, cost } = usageAndCost(message, model);
       this.onCall({
         purpose: req.purpose,
         targetId: req.targetId ?? null,
+        sessionId: req.sessionId ?? null,
         model,
         usage,
-        costUsd: costUsd(model, usage),
+        costUsd: cost,
         latencyMs: Date.now() - started,
         status: error ? (req.signal?.aborted ? 'cancelled' : 'error') : 'ok',
         error: error ? errorText(error) : null,
@@ -145,6 +207,8 @@ export class LlmClient {
     if (err instanceof Anthropic.BadRequestError && /credit balance/i.test(err.message)) {
       return new LlmFatalError('The Anthropic account is out of credit.');
     }
+    // The SDK's own errors (not the API's): the streamed reply couldn't be assembled.
+    if (err instanceof Anthropic.AnthropicError && !(err instanceof Anthropic.APIError)) return new LlmBadStreamError(err.message);
     return err instanceof Error ? err : new Error(String(err));
   }
 
@@ -177,14 +241,29 @@ export function checkStop(message: BetaMessage): void {
   if (message.stop_reason === 'max_tokens') throw new LlmTruncatedError('The reply was cut off (max_tokens).');
 }
 
-function usageOf(message: BetaMessage | null): TokenUsage {
+/**
+ * Tokens and cost of one request. With compaction or a refusal fallback the API runs more than one pass and
+ * lists each in `usage.iterations`; the top-level counts then leave some of them out.
+ */
+function usageAndCost(message: BetaMessage | null, model: string): { usage: TokenUsage; cost: number } {
   const u = message?.usage;
-  return {
-    inputTokens: u?.input_tokens ?? 0,
-    outputTokens: u?.output_tokens ?? 0,
-    cacheReadTokens: u?.cache_read_input_tokens ?? 0,
-    cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
-  };
+  const passes = u?.iterations?.length ? u.iterations : u ? [u] : [];
+  const total: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  let cost = 0;
+  for (const pass of passes) {
+    const usage: TokenUsage = {
+      inputTokens: pass.input_tokens ?? 0,
+      outputTokens: pass.output_tokens ?? 0,
+      cacheReadTokens: pass.cache_read_input_tokens ?? 0,
+      cacheWriteTokens: pass.cache_creation_input_tokens ?? 0,
+    };
+    total.inputTokens += usage.inputTokens;
+    total.outputTokens += usage.outputTokens;
+    total.cacheReadTokens += usage.cacheReadTokens;
+    total.cacheWriteTokens += usage.cacheWriteTokens;
+    cost += costUsd(('model' in pass && pass.model) || model, usage);
+  }
+  return { usage: total, cost };
 }
 
 function errorText(err: unknown): string {

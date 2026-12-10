@@ -1165,3 +1165,144 @@ body.in-sidebar {
   background: var(--vscode-textCodeBlock-background, var(--vscode-editor-background));
   border-radius: var(--radius);
 }
+
+/* ---- the Agent view ---- */
+
+.agent {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 0 12px;
+}
+
+.agent-problem {
+  gap: var(--gap);
+  align-items: flex-start;
+  padding-top: 8px;
+}
+
+.agent-head {
+  display: flex;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.agent-head select {
+  flex: 1;
+  min-width: 0;
+}
+
+.agent-chat {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.agent-chat > * {
+  margin: 0 0 8px;
+}
+
+.agent-user,
+.agent-reply {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-user {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--vscode-input-background);
+}
+
+.agent-user.queued {
+  opacity: 0.6;
+}
+
+.agent-note {
+  color: var(--vscode-descriptionForeground);
+  font-style: italic;
+  white-space: pre-wrap;
+}
+
+.agent-tool summary {
+  display: flex;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--vscode-descriptionForeground);
+}
+
+.agent-tool-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-tool.error .agent-tool-status,
+.agent-tool.denied .agent-tool-status {
+  color: var(--vscode-errorForeground);
+}
+
+.agent pre {
+  margin: 6px 0;
+  padding: 6px 8px;
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--vscode-textCodeBlock-background);
+  border-radius: var(--radius);
+}
+
+.agent-card {
+  padding: 8px 10px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: var(--radius);
+}
+
+.agent-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.agent-files {
+  margin: 6px 0;
+  padding-left: 18px;
+  overflow-wrap: anywhere;
+}
+
+.agent-added {
+  color: var(--vscode-gitDecoration-addedResourceForeground);
+}
+
+.agent-removed {
+  color: var(--vscode-gitDecoration-deletedResourceForeground);
+}
+
+.agent-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.agent-compose textarea {
+  font-family: var(--vscode-font-family);
+  width: 100%;
+}
+
+.agent-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-spacer {
+  flex: 1;
+}

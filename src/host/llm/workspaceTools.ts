@@ -3,6 +3,7 @@
 // are never sent to the API.
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
+import { isFixedSecretPath } from '../agent/secrets';
 import { DEFAULT_EXCLUDES } from '../indexer/fileIndexer';
 
 const MAX_RESULT_CHARS = 12_000;
@@ -11,8 +12,8 @@ const MAX_READ_BYTES = 60_000;
 const MAX_GREP_MATCHES = 80;
 const MAX_GREP_FILE_BYTES = 256 * 1024;
 
-/** .env files, private keys, certificates, credential files. */
-const SECRET_FILE = /(^|\/)(\.env(\..*)?|\.npmrc|\.pypirc|id_rsa[^/]*|.*\.(pem|key|p12|pfx|keystore)|credentials(\.\w+)?|secrets?\.(json|ya?ml|toml))$/i;
+// .env files, private keys, certificates and credential files: the list is shared with the agent (agent/secrets.ts).
+const SECRET_FILE = { test: isFixedSecretPath };
 const EXCLUDED_DIRS = new Set(DEFAULT_EXCLUDES.map((e) => e.replace(/\/$/, '')));
 
 export class WorkspaceTools {

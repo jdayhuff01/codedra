@@ -1,9 +1,12 @@
 // User settings live in VS Code settings; the API key lives in SecretStorage (never in the database).
 import * as vscode from 'vscode';
 import { DEFAULT_MODELS, isKnownModel } from '../shared/models';
-import type { Settings } from '../shared/protocol';
+import type { AgentEffort, Settings } from '../shared/protocol';
 
 const API_KEY_SECRET = 'codedra.anthropicApiKey';
+const AGENT_EFFORTS: readonly AgentEffort[] = ['low', 'medium', 'high', 'xhigh'];
+const DEFAULT_AGENT_MODEL = 'claude-sonnet-5-5';
+const DEFAULT_AGENT_BUDGET_USD = 5;
 
 type ModelRole = keyof typeof DEFAULT_MODELS;
 
@@ -34,6 +37,29 @@ export class SettingsService {
   approvalLimit(): number | null {
     const value = vscode.workspace.getConfiguration('codedra').get<number | null>('descriptionApprovalLimit');
     return typeof value === 'number' && value >= 1 ? Math.floor(value) : null;
+  }
+
+  agentModel(): string {
+    const id = vscode.workspace.getConfiguration('codedra').get<string>('models.agent');
+    return id && isKnownModel(id) ? id : DEFAULT_AGENT_MODEL;
+  }
+
+  /** codedra.agentEffort: the effort a new agent session starts with. */
+  agentEffort(): AgentEffort {
+    const value = vscode.workspace.getConfiguration('codedra').get<AgentEffort>('agentEffort');
+    return value && AGENT_EFFORTS.includes(value) ? value : 'medium';
+  }
+
+  /** codedra.agentSessionBudgetUsd: what one session may spend before it asks to continue. */
+  agentBudgetUsd(): number {
+    const value = vscode.workspace.getConfiguration('codedra').get<number>('agentSessionBudgetUsd');
+    return typeof value === 'number' && value > 0 ? value : DEFAULT_AGENT_BUDGET_USD;
+  }
+
+  /** codedra.secretFiles: the user's own patterns for files the agent must never read, on top of the fixed list. */
+  secretFiles(): string[] {
+    const value = vscode.workspace.getConfiguration('codedra').get<unknown>('secretFiles');
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
   }
 
   maxFileSizeBytes(): number {

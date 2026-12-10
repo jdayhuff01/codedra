@@ -479,4 +479,111 @@ export const MIGRATIONS: readonly Migration[] = [
       CREATE INDEX idx_db_tables_database ON db_tables (database_node_id);
     `,
   },
+  {
+    // The agent (2026-12-09, Phase 2 spec §7): sessions, their conversation and tool calls, changes (one
+    // worktree each) and the commands the user always allows. `llm_calls` gains the agent's purposes and a
+    // session, which means rebuilding it (a CHECK constraint can't be altered).
+    version: 8,
+    rebuildsTables: true,
+    sql: /* sql */ `
+      CREATE TABLE agent_sessions (
+        id                 TEXT PRIMARY KEY,
+        project_id         TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title              TEXT NOT NULL,
+        model              TEXT NOT NULL,
+        mode               TEXT NOT NULL DEFAULT 'build' CHECK (mode IN ('plan', 'build')),
+        status             TEXT NOT NULL CHECK (status IN ('running', 'waiting_user', 'idle', 'stopped', 'failed')),
+        error              TEXT,
+        base_effort        TEXT NOT NULL,
+        effort             TEXT NOT NULL,
+        system_json        TEXT NOT NULL,
+        origin_target_id   TEXT,
+        plan_json          TEXT,
+        input_tokens       INTEGER NOT NULL DEFAULT 0,
+        output_tokens      INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd           REAL NOT NULL DEFAULT 0,
+        budget_usd         REAL NOT NULL,
+        created_at         TEXT NOT NULL,
+        updated_at         TEXT NOT NULL
+      );
+      CREATE INDEX idx_agent_sessions_project ON agent_sessions (project_id, updated_at);
+
+      CREATE TABLE agent_messages (
+        id           TEXT PRIMARY KEY,
+        session_id   TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        seq          INTEGER NOT NULL,
+        role         TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+        content_json TEXT NOT NULL,
+        created_at   TEXT NOT NULL,
+        UNIQUE (session_id, seq)
+      );
+
+      CREATE TABLE agent_tool_calls (
+        id             TEXT PRIMARY KEY,
+        session_id     TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        message_id     TEXT NOT NULL REFERENCES agent_messages(id) ON DELETE CASCADE,
+        tool           TEXT NOT NULL,
+        input_json     TEXT NOT NULL,
+        status         TEXT NOT NULL CHECK (status IN ('running', 'ok', 'error', 'denied', 'blocked_plan_mode', 'cancelled')),
+        permission     TEXT CHECK (permission IN ('auto', 'allowed_once', 'allowed_always', 'denied')),
+        result_preview TEXT,
+        duration_ms    INTEGER,
+        created_at     TEXT NOT NULL
+      );
+      CREATE INDEX idx_agent_tool_calls_session ON agent_tool_calls (session_id);
+
+      CREATE TABLE changes (
+        id                     TEXT PRIMARY KEY,
+        session_id             TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        base_commit            TEXT NOT NULL,
+        worktree_path          TEXT NOT NULL,
+        status                 TEXT NOT NULL CHECK (status IN ('open', 'applied', 'discarded', 'failed')),
+        files_changed          INTEGER NOT NULL DEFAULT 0,
+        lines_added            INTEGER NOT NULL DEFAULT 0,
+        lines_removed          INTEGER NOT NULL DEFAULT 0,
+        files_json             TEXT NOT NULL DEFAULT '[]',
+        map_diff_json          TEXT,
+        applied_with_conflicts INTEGER NOT NULL DEFAULT 0,
+        created_at             TEXT NOT NULL,
+        finished_at            TEXT
+      );
+      CREATE INDEX idx_changes_session ON changes (session_id);
+
+      CREATE TABLE command_permissions (
+        id         TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        prefix     TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (project_id, prefix)
+      );
+
+      CREATE TABLE llm_calls_v8 (
+        id                 TEXT PRIMARY KEY,
+        project_id         TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        scan_id            TEXT REFERENCES scans(id) ON DELETE SET NULL,
+        purpose            TEXT NOT NULL CHECK (purpose IN ('brief', 'gap_fill', 'describe_node', 'describe_group', 'describe_flow',
+                                                            'impact_review', 'group_features', 'describe_screen', 'agent', 'agent_title')),
+        target_id          TEXT,
+        provider           TEXT NOT NULL,
+        model              TEXT NOT NULL,
+        input_tokens       INTEGER NOT NULL DEFAULT 0,
+        output_tokens      INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cost_usd           REAL NOT NULL DEFAULT 0,
+        latency_ms         INTEGER,
+        status             TEXT NOT NULL CHECK (status IN ('ok', 'error', 'cancelled')),
+        error              TEXT,
+        created_at         TEXT NOT NULL,
+        session_id         TEXT REFERENCES agent_sessions(id) ON DELETE SET NULL
+      );
+      INSERT INTO llm_calls_v8 SELECT *, NULL FROM llm_calls;
+      DROP TABLE llm_calls;
+      ALTER TABLE llm_calls_v8 RENAME TO llm_calls;
+      CREATE INDEX idx_llm_calls_scan    ON llm_calls (scan_id);
+      CREATE INDEX idx_llm_calls_session ON llm_calls (session_id);
+    `,
+  },
 ];

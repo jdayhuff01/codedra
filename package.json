@@ -81,7 +81,8 @@
     "views": {
       "codedra": [
         { "id": "codedra.routes", "name": "Routes" },
-        { "id": "codedra.inspector", "name": "Inspector", "type": "webview" }
+        { "id": "codedra.inspector", "name": "Inspector", "type": "webview" },
+        { "id": "codedra.agent", "name": "Agent", "type": "webview" }
       ]
     },
     "viewsWelcome": [
@@ -108,6 +109,34 @@
           "enumItemLabels": ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5", "Claude Fable 5.2"],
           "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
           "description": "Model used to describe each function and flow, and for impact reviews."
+        },
+        "codedra.models.agent": {
+          "type": "string",
+          "default": "claude-sonnet-5-5",
+          "enum": ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"],
+          "enumItemLabels": ["Claude Haiku 5.5", "Claude Sonnet 5.5", "Claude Opus 5.5", "Claude Fable 5.2"],
+          "enumDescriptions": ["$0.10 / $0.50 per 1M tokens", "$2 / $10 per 1M tokens", "$4 / $20 per 1M tokens", "$8 / $40 per 1M tokens"],
+          "description": "Model the coding agent uses."
+        },
+        "codedra.agentEffort": {
+          "type": "string",
+          "default": "medium",
+          "enum": ["low", "medium", "high", "xhigh"],
+          "enumItemLabels": ["Low", "Medium", "High", "Extra high"],
+          "description": "How hard the agent works on a new session. Higher is more thorough and costs more. You can change it in the chat."
+        },
+        "codedra.agentSessionBudgetUsd": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0.5,
+          "scope": "application",
+          "description": "The most one agent session can spend, in US dollars, before it asks whether to continue."
+        },
+        "codedra.secretFiles": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Extra files the agent must never read or write, in .gitignore syntax. Files such as .env and private keys are always protected."
         },
         "codedra.descriptionApprovalLimit": {
           "type": ["integer", "null"],
