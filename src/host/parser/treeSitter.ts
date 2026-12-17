@@ -2,13 +2,14 @@
 import * as path from 'node:path';
 import { Language, Parser } from 'web-tree-sitter';
 
-export type GrammarName = 'javascript' | 'typescript' | 'tsx' | 'python';
+export type GrammarName = 'javascript' | 'typescript' | 'tsx' | 'python' | 'gdscript';
 
 const GRAMMAR_FILES: Record<GrammarName, string> = {
   javascript: 'tree-sitter-javascript.wasm',
   typescript: 'tree-sitter-typescript.wasm',
   tsx: 'tree-sitter-tsx.wasm',
   python: 'tree-sitter-python.wasm',
+  gdscript: 'tree-sitter-gdscript.wasm',
 };
 
 export class Parsers {
@@ -33,6 +34,7 @@ export class Parsers {
   static grammarFor(filePath: string): GrammarName | null {
     const ext = path.extname(filePath).toLowerCase();
     if (ext === '.py') return 'python';
+    if (ext === '.gd') return 'gdscript';
     if (ext === '.ts' || ext === '.mts' || ext === '.cts') return 'typescript';
     if (ext === '.tsx') return 'tsx';
     if (ext === '.js' || ext === '.jsx' || ext === '.mjs' || ext === '.cjs') return 'javascript';

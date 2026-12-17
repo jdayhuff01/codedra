@@ -2,9 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MapTools, type MapDiff } from '../src/host/agent/mapTools';
+import { MapTools } from '../src/host/agent/mapTools';
 import { MapReader } from '../src/host/store/mapReader';
 import { Store } from '../src/host/store/store';
+import type { MapDiff } from '../src/shared/protocol';
 import { FIXTURES, scanInto } from './helpers';
 
 /** Phase 2 spec §3c: the agent's read-only map tools, on the Express fixture. */
@@ -144,13 +145,13 @@ describe('map_changes', () => {
   it('says so before any edit', () => {
     diff = null;
     expect(tools.changes().content).toBe('No changes to the map yet.');
-    diff = { added: [], changed: [], removed: [], arrowsAdded: [], arrowsRemoved: [] };
+    diff = { added: [], changed: [], removed: [], arrowsAdded: [], arrowsRemoved: [], impact: [] };
     expect(tools.changes().content).toBe('No changes to the map yet.');
   });
 
   it('lists boxes and arrows added, changed and removed', () => {
     diff = {
-      added: [{ name: 'refundOrder', kind: 'function', filePath: 'src/services/orderService.ts', description: 'Refunds an order.' }],
+      added: [{ id: 'change:r', name: 'refundOrder', kind: 'function', filePath: 'src/services/orderService.ts', description: 'Refunds an order.' }],
       changed: [{ name: 'createOrder', kind: 'function', filePath: 'src/services/orderService.ts' }],
       removed: [{ name: 'oldHelper', kind: 'function', filePath: null }],
       arrowsAdded: [
@@ -158,11 +159,12 @@ describe('map_changes', () => {
         { from: 'refundOrder', to: 'queue', callText: 'queue.add(job)', inferred: true },
       ],
       arrowsRemoved: [{ from: 'createOrder', to: 'oldHelper', callText: null }],
-    };
+      impact: [],
+    } as unknown as MapDiff;
     const r = tools.changes().content;
-    expect(r).toContain('Boxes added:\n  - refundOrder (function, src/services/orderService.ts) — Refunds an order.');
+    expect(r).toContain('Boxes added:\n  - refundOrder (function, src/services/orderService.ts, id change:r) — Refunds an order.');
     expect(r).toContain('Boxes changed:\n  - createOrder');
-    expect(r).toContain('Boxes removed:\n  - oldHelper (function)');
+    expect(r).toContain('Boxes removed:\n  - oldHelper (function');
     expect(r).toContain('POST /api/orders/:id/refund → refundOrder — `refundOrder(id)`');
     expect(r).toContain('[added with map_add_link]');
     expect(r).toContain('Arrows removed:\n  - createOrder → oldHelper');

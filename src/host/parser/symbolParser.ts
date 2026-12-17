@@ -1,4 +1,5 @@
 // SymbolParser (spec §4): parses one file with tree-sitter and extracts its symbols and call sites.
+import { extractGdscript } from './gdExtractor';
 import { extractJs } from './jsExtractor';
 import { extractPython } from './pyExtractor';
 import { Parsers } from './treeSitter';
@@ -16,7 +17,9 @@ export function parseSource(parsers: Parsers, path: string, content: string): Pa
     const file =
       grammar === 'python'
         ? extractPython(root, path)
-        : extractJs(root, path, grammar === 'javascript' ? 'javascript' : 'typescript');
+        : grammar === 'gdscript'
+          ? extractGdscript(root, path)
+          : extractJs(root, path, grammar === 'javascript' ? 'javascript' : 'typescript');
     return { ok: true, file };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

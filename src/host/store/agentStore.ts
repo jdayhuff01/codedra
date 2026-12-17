@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BetaMessageParam, BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { Database } from 'node-sqlite3-wasm';
-import type { AgentEffort, AgentPlan, AgentStatus, ChangedFileInfo, ToolCallStatus } from '../../shared/protocol';
+import type { AgentEffort, AgentPlan, AgentStatus, ChangedFileInfo, MapDiff, ToolCallStatus } from '../../shared/protocol';
 import { now } from './store';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
@@ -61,6 +61,7 @@ export interface ChangeRow {
   files: ChangedFileInfo[];
   linesAdded: number;
   linesRemoved: number;
+  mapDiff: MapDiff | null;
 }
 
 export class AgentStore {
@@ -230,6 +231,20 @@ export class AgentStore {
     ]);
   }
 
+  setMapDiff(id: string, diff: MapDiff): void {
+    this.db.run('UPDATE changes SET map_diff_json = ? WHERE id = ?', [JSON.stringify(diff), id]);
+  }
+
+  /** The project's open change that was worked on most recently. */
+  latestOpenChange(projectId: string): ChangeRow | null {
+    const r = this.db.get(
+      `SELECT c.* FROM changes c JOIN agent_sessions s ON s.id = c.session_id
+       WHERE s.project_id = ? AND c.status = 'open' ORDER BY s.updated_at DESC LIMIT 1`,
+      [projectId],
+    ) as Row | null;
+    return r ? toChange(r) : null;
+  }
+
   finishChange(id: string, status: 'applied' | 'discarded' | 'failed', withConflicts = false): void {
     this.db.run('UPDATE changes SET status = ?, applied_with_conflicts = ?, finished_at = ? WHERE id = ?', [status, withConflicts ? 1 : 0, now(), id]);
   }
@@ -288,5 +303,6 @@ function toChange(r: Row): ChangeRow {
     files: JSON.parse(String(r.files_json)) as ChangedFileInfo[],
     linesAdded: Number(r.lines_added),
     linesRemoved: Number(r.lines_removed),
+    mapDiff: r.map_diff_json === null ? null : (JSON.parse(String(r.map_diff_json)) as MapDiff),
   };
 }

@@ -6,6 +6,8 @@ import type { FrameworkDetection } from '../../shared/protocol';
 /** Frameworks with route rules in Phase 1. */
 const SUPPORTED_JS = ['express'];
 const SUPPORTED_PY = ['fastapi'];
+/** Godot is a game engine, not a package: its `project.godot` file is the manifest. */
+const SUPPORTED_ENGINES = ['godot'];
 /** Recognised so the preflight screen can say "detected, but not supported yet". */
 const UNSUPPORTED_JS = ['koa', 'fastify', '@nestjs/core', 'hono', 'next'];
 const UNSUPPORTED_PY = ['django', 'flask', 'starlette', 'sanic', 'tornado', 'aiohttp'];
@@ -22,7 +24,9 @@ export async function detectFrameworks(root: string, manifests: readonly string[
       continue;
     }
     const name = path.posix.basename(manifest).toLowerCase();
-    if (name === 'package.json') {
+    if (name === 'project.godot') {
+      found.add('godot');
+    } else if (name === 'package.json') {
       for (const dep of packageJsonDependencies(text)) found.add(dep);
     } else if (name === 'manage.py') {
       if (/\bdjango\b/.test(text)) found.add('django');
@@ -34,7 +38,7 @@ export async function detectFrameworks(root: string, manifests: readonly string[
   }
   const pick = (names: string[]) => names.filter((n) => found.has(n)).map((n) => NEST_NAMES[n] ?? n);
   return {
-    supported: pick([...SUPPORTED_JS, ...SUPPORTED_PY]),
+    supported: pick([...SUPPORTED_JS, ...SUPPORTED_PY, ...SUPPORTED_ENGINES]),
     unsupported: pick([...UNSUPPORTED_JS, ...UNSUPPORTED_PY]),
   };
 }

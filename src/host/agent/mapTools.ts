@@ -1,8 +1,9 @@
 // The agent's map tools (Phase 2 spec §3c): map_search, map_get_node, map_get_flow, map_impact, map_changes.
 // They answer from the code map in plain text, so the agent can learn how the app fits together before it reads
-// files. No LLM call is involved. (`map_add_link` and `map_set_description`, which write to a change's map,
-// come with the change's map diff in build step 5.)
-import type { FlowInfo, NodeDetail, NodeLink } from '../../shared/protocol';
+// files. No LLM call is involved. The open change's map diff is laid on top: new boxes can be found and
+// looked up, and changed or removed ones say so. (`map_add_link` and `map_set_description`, which write to
+// that diff, are run by the agent service.)
+import type { DiffArrow, DiffBox, FlowInfo, MapDiff, NodeDetail, NodeLink } from '../../shared/protocol';
 import { MapReader } from '../store/mapReader';
 import { LlmStore } from '../store/llmStore';
 import type { Store } from '../store/store';
@@ -12,29 +13,6 @@ const MAX_SEARCH_HITS = 25;
 const MAX_LINKS = 25;
 const MAX_IMPACT_LISTED = 40;
 const MAX_SUMMARY_ROUTES = 150;
-
-/** The change's map diff (§6a): what the agent's edits have done to the map so far. Filled in by build step 5. */
-export interface MapDiff {
-  added: DiffBox[];
-  changed: DiffBox[];
-  removed: DiffBox[];
-  arrowsAdded: DiffArrow[];
-  arrowsRemoved: DiffArrow[];
-}
-export interface DiffBox {
-  name: string;
-  kind: string;
-  filePath: string | null;
-  /** A description the agent wrote with map_set_description. */
-  description?: string | null;
-}
-export interface DiffArrow {
-  from: string;
-  to: string;
-  callText: string | null;
-  /** Added with map_add_link: the parser can't see it. */
-  inferred?: boolean;
-}
 
 const err = (content: string): ToolOutput => ({ content: `Error: ${content}`, isError: true });
 const ok = (content: string): ToolOutput => ({ content });
@@ -113,22 +91,34 @@ export class MapTools {
        LIMIT ?`,
       params,
     ) as Record<string, string | number | null>[];
-    if (rows.length === 0) return ok('No boxes match. Try fewer or different words, or use grep to search the code.');
+    const fresh = (this.changeDiff()?.added ?? []).filter((b) =>
+      words.every((w) => `${b.name} ${b.key} ${b.description ?? ''}`.toLowerCase().includes(w.toLowerCase())),
+    );
+    if (rows.length === 0 && fresh.length === 0) return ok('No boxes match. Try fewer or different words, or use grep to search the code.');
     const lines = rows.map((r) => {
       const loc = where(r.file_path as string | null, r.start_line as number | null, r.end_line as number | null);
       const desc = oneLine(r.description as string | null);
       return `${r.id} | ${r.kind} | ${r.name}${loc ? ` | ${loc}` : ''}${desc ? `\n    ${desc}` : ''}`;
     });
     const more = rows.length >= MAX_SEARCH_HITS ? `\n(first ${MAX_SEARCH_HITS} shown; use more words to narrow it)` : '';
-    return ok(`${lines.join('\n')}${more}`);
+    const added = fresh.slice(0, MAX_SEARCH_HITS).map((b) => `${b.id} | ${b.kind} | ${b.name}${b.filePath ? ` | ${b.filePath}` : ''} | new in this change`);
+    return ok(`${[...added, ...lines].join('\n')}${more}`);
   }
 
   // ---- map_get_node ----
 
   getNode(id: string): ToolOutput {
+    const diff = this.changeDiff();
+    const added = diff?.added.find((b) => b.id === id);
+    if (diff && added) return ok(describeAdded(added, diff));
     const d = this.reader.node(id);
     if (!d) return err(`there is no box with the ID ${id}. Use map_search to find boxes.`);
-    return ok(this.describeNode(d));
+    const state = diff?.removed.some((b) => b.id === id)
+      ? '\n\nYour change removes this.'
+      : diff?.changed.some((b) => b.id === id)
+        ? "\n\nYour change edits this. What's above is from before the edit."
+        : '';
+    return ok(this.describeNode(d) + state);
   }
 
   private describeNode(d: NodeDetail): string {
@@ -281,7 +271,7 @@ export class MapTools {
     const boxes = (title: string, list: DiffBox[]) => {
       if (list.length === 0) return;
       out.push(`${title}:`);
-      for (const b of list) out.push(`  - ${b.name} (${b.kind}${b.filePath ? `, ${b.filePath}` : ''})${b.description ? ` — ${oneLine(b.description, 100)}` : ''}`);
+      for (const b of list) out.push(`  - ${b.name} (${b.kind}${b.filePath ? `, ${b.filePath}` : ''}, id ${b.id})${b.description ? ` — ${oneLine(b.description, 100)}` : ''}`);
     };
     boxes('Boxes added', diff.added);
     boxes('Boxes changed', diff.changed);
@@ -295,4 +285,20 @@ export class MapTools {
     arrows('Arrows removed', diff.arrowsRemoved);
     return ok(out.join('\n'));
   }
+}
+
+/** A box that only exists in the change. */
+function describeAdded(box: DiffBox, diff: MapDiff): string {
+  const out = [`${box.name} (${box.kind}), new in your change`];
+  if (box.filePath) out.push(`Code: ${where(box.filePath, box.node?.startLine ?? null, box.node?.endLine)}`);
+  if (box.node?.signature) out.push(`Signature: ${oneLine(box.node.signature, 240)}`);
+  out.push(`Description: ${box.description ?? 'none yet'}`);
+  const arrows = (title: string, list: DiffArrow[], end: 'from' | 'to') => {
+    if (list.length === 0) return;
+    out.push(`${title}:`);
+    for (const a of list.slice(0, MAX_LINKS)) out.push(`  - ${a[end]} (id ${end === 'from' ? a.fromId : a.toId})`);
+  };
+  arrows('Called by', diff.arrowsAdded.filter((a) => a.toId === box.id), 'from');
+  arrows('Calls', diff.arrowsAdded.filter((a) => a.fromId === box.id), 'to');
+  return out.join('\n');
 }

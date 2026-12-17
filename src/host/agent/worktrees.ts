@@ -336,6 +336,11 @@ export class Worktrees {
     };
   }
 
+  /** A file as it was when the change started. `file` is relative to the repository root. */
+  async baseText(info: WorktreeInfo, file: string): Promise<string> {
+    return (await runGit(['show', `${info.baseCommit}:${file}`], { cwd: info.path })).stdout.toString('utf8');
+  }
+
   /** The change as one patch (`git diff --binary` against the snapshot), for export or display. */
   async patch(info: WorktreeInfo): Promise<Buffer> {
     await this.stage(info);

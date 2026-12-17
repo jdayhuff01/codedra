@@ -28,13 +28,15 @@ export const DEFAULT_EXCLUDES: readonly string[] = [
   '.idea/',
   '.vscode/',
   '.codedra/',
+  // Godot's editor cache.
+  '.godot/',
 ];
 
 /**
  * Files used to detect frameworks. Collected separately from source files.
  * manage.py identifies Django projects that have no requirements file.
  */
-const MANIFEST_NAMES = /^(package\.json|pyproject\.toml|Pipfile|requirements[\w.-]*\.txt|manage\.py)$/i;
+const MANIFEST_NAMES = /^(package\.json|pyproject\.toml|Pipfile|requirements[\w.-]*\.txt|manage\.py|project\.godot)$/i;
 
 export type FileStatus = 'pending' | 'unsupported' | 'ignored';
 

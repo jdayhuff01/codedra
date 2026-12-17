@@ -110,6 +110,10 @@ export interface ClassInfo {
   /** Fields with a known type or initialiser: `this.repo = new X()`, `self.s = s`, constructor parameter properties. */
   fields: Record<string, { type: string | null; init: Expr | null }>;
   line: number;
+  /** GDScript: this is the script file's own class (not an inner class). */
+  script?: boolean;
+  /** GDScript: the `class_name`, which makes the class a global name any script can use. */
+  globalName?: string | null;
   /** Python: the last line of the class. */
   endLine?: number;
   /** Python: the bases as written (`db.Model` stays a member expression), for the schema reader. */
@@ -161,7 +165,7 @@ export interface CallSite {
 
 export interface ParsedFile {
   path: string;
-  language: 'javascript' | 'typescript' | 'python';
+  language: 'javascript' | 'typescript' | 'python' | 'gdscript';
   functions: FunctionInfo[];
   classes: ClassInfo[];
   imports: ImportInfo[];

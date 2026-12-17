@@ -283,7 +283,7 @@ export class LlmStore {
 
   writeDescription(nodeId: string, d: { description: string; inputs: unknown[]; outputs: unknown[]; bodyHash: string | null }): void {
     this.db.run(
-      `UPDATE nodes SET description = ?, inputs_desc_json = ?, outputs_desc_json = ?, description_body_hash = ?,
+      `UPDATE nodes SET description = ?, inputs_desc_json = ?, outputs_desc_json = ?, description_body_hash = ?, description_by = NULL,
          description_status = 'done', stale_reason = NULL, updated_at = ? WHERE id = ?`,
       [d.description, JSON.stringify(d.inputs), JSON.stringify(d.outputs), d.bodyHash, now(), nodeId],
     );

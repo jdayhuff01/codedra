@@ -7,7 +7,7 @@ type Row = Record<string, string | number | null>;
 
 /** What plan mode refuses (spec §5). Everything else only reads. */
 export function blockedInPlanMode(tool: string, input: unknown, isSecret: (file: string) => boolean): boolean {
-  if (tool === 'edit_file' || tool === 'write_file' || tool === 'update_plan_step') return true;
+  if (['edit_file', 'write_file', 'update_plan_step', 'map_add_link', 'map_set_description'].includes(tool)) return true;
   if (tool !== 'run_command') return false;
   return !isReadOnlyCommand(String((input as { command?: unknown }).command ?? ''), isSecret);
 }
@@ -50,7 +50,7 @@ export function buildPlan(db: Database, projectId: string, input: Record<string,
 }
 
 /** The feature group a new box would land in: that of the other code in its file, or else in its folder. */
-function groupForFile(db: Database, projectId: string, file: string): string | null {
+export function groupForFile(db: Database, projectId: string, file: string): string | null {
   const folder = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
   for (const [clause, value] of [
     ['f.path = ?', file],

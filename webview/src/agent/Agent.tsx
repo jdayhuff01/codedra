@@ -357,11 +357,28 @@ function Change({ change, working, act }: { change: AgentChangeView; working: bo
       <ul className="agent-files">
         {change.files.map((f) => (
           <li key={f.path}>
-            {f.path}
+            <button className="link" title="See what changed" onClick={() => act(request('change.openDiff', { changeId: change.id, path: f.path }))}>
+              {f.path}
+            </button>
             {f.status !== 'modified' && <span className="muted"> ({f.status === 'added' ? 'new' : 'deleted'})</span>}
           </li>
         ))}
       </ul>
+      {change.mapSummary && <p className="muted">On the map: {change.mapSummary}</p>}
+      <div className="agent-buttons">
+        {change.mapSummary && (
+          <button className="secondary" onClick={() => act(request('change.showOnMap', { changeId: change.id }))}>
+            Show on map
+          </button>
+        )}
+        <button
+          className="secondary"
+          title="A terminal in the copy with the change in it, to run or test it before applying"
+          onClick={() => act(request('change.openTerminal', { changeId: change.id }))}
+        >
+          Open terminal
+        </button>
+      </div>
       {conflicts ? (
         <>
           <p>You changed these too, in the same places: {conflicts.join(', ')}</p>

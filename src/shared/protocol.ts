@@ -558,6 +558,11 @@ export interface RequestMap {
   /** Copies the change onto the user's files. With conflicts and `allowConflicts` false, nothing is written. */
   'change.apply': { payload: { changeId: string; allowConflicts: boolean }; result: ApplyChangeResult };
   'change.discard': { payload: { changeId: string }; result: void };
+  'change.getOverlay': { payload: void; result: ChangeOverlay | null };
+  'change.showOnMap': { payload: { changeId: string }; result: void };
+  /** `path`: a changed file, as the change lists it. */
+  'change.openDiff': { payload: { changeId: string; path: string }; result: void };
+  'change.openTerminal': { payload: { changeId: string }; result: void };
 }
 
 export type RequestType = keyof RequestMap;
@@ -600,6 +605,7 @@ export interface EventMap {
   'agent.updated': { sessionId: string };
   /** The plan on the map changed (a new plan, a step ticked, or it was hidden). */
   'plan.overlay': PlanOverlay | null;
+  'change.overlay': ChangeOverlay | null;
 }
 
 export type AgentEffort = 'low' | 'medium' | 'high' | 'xhigh';
@@ -689,6 +695,65 @@ export interface AgentChangeView {
   files: ChangedFileInfo[];
   linesAdded: number;
   linesRemoved: number;
+  /** What the change does to the map, in words ("2 functions changed, 1 new route"). Null if nothing on it. */
+  mapSummary: string | null;
+}
+
+/** A box the open change adds, changes or removes (Phase 2 spec §6a). */
+export interface DiffBox {
+  /** The box's ID on the map. A new box's starts with "change:". */
+  id: string;
+  /** The parser's key for it, used to find it again after Apply. */
+  key: string;
+  name: string;
+  kind: NodeKind;
+  filePath: string | null;
+  groupId: string | null;
+  /** The changed file it's in, as the change lists it, for opening its diff. */
+  diffPath: string | null;
+  bodyHash: string | null;
+  /** Written by the agent with map_set_description. */
+  description: string | null;
+  inputs?: { name: string; meaning: string }[] | null;
+  outputs?: { name: string; meaning: string }[] | null;
+  /** New boxes only: enough to draw them. */
+  node?: MapNode;
+}
+
+export interface DiffArrow {
+  id: string;
+  fromId: string;
+  toId: string;
+  fromKey: string;
+  toKey: string;
+  from: string;
+  to: string;
+  kind: EdgeKind;
+  callText: string | null;
+  callLine: number | null;
+  access?: 'read' | 'write' | null;
+  /** Added with map_add_link: the parser can't see it. */
+  inferred?: boolean;
+}
+
+/** What the open change does to the map. Nothing in it is written to the map until Apply. */
+export interface MapDiff {
+  added: DiffBox[];
+  changed: DiffBox[];
+  removed: DiffBox[];
+  arrowsAdded: DiffArrow[];
+  arrowsRemoved: DiffArrow[];
+  /** Unchanged boxes upstream of a changed or removed one. */
+  impact: string[];
+}
+
+/** The open change, as the map draws it (spec §6b). */
+export interface ChangeOverlay {
+  sessionId: string;
+  changeId: string;
+  diff: MapDiff;
+  /** Goes up each time the user asks to see it. */
+  focusSeq: number;
 }
 
 export interface AgentSessionView {

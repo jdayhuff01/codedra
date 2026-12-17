@@ -8,7 +8,7 @@ export const GROUP_WIDTH = 260;
 export const GROUP_HEIGHT = 96;
 
 /** `expanded`: clicked once, so it shows its whole description; `hint` says what a second click does. */
-export type GroupNodeData = { group: FeatureGroup; expanded?: boolean; hint?: string | null; planSteps?: number[] };
+export type GroupNodeData = { group: FeatureGroup; expanded?: boolean; hint?: string | null; planSteps?: number[]; changes?: string };
 export type GroupFlowNode = Node<GroupNodeData, 'featureGroup'>;
 
 function GroupNodeView({ data }: NodeProps<GroupFlowNode>) {
@@ -27,6 +27,7 @@ function GroupNodeView({ data }: NodeProps<GroupFlowNode>) {
       <div className="fm-group-counts">
         {g.routeCount > 0 && `${g.routeCount} ${g.routeCount === 1 ? 'route' : 'routes'} · `}
         {g.nodeCount} {g.nodeCount === 1 ? 'function' : 'functions'}
+        {data.changes && <span className="fm-group-change"> · {data.changes}</span>}
       </div>
       {data.expanded && data.hint && <div className="fm-click-hint">{data.hint}</div>}
       <Handle type="source" position={Position.Right} isConnectable={false} />

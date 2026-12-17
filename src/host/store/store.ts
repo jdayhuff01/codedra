@@ -75,6 +75,9 @@ const SCAN_COLUMNS: Record<keyof ScanUpdate, string> = {
 
 export const now = (): string => new Date().toISOString();
 
+/** Starts the key of an arrow the agent added with `map_add_link`; the key ends with the caller's body hash. */
+export const AGENT_EDGE = 'agent:';
+
 export class Store {
   private readonly db: Database;
 
@@ -521,9 +524,17 @@ export class Store {
           [randomUUID(), projectId, from, u.callLine, u.callText, u.reason, status],
         );
       }
-      // An inferred edge stays only while its call is still one the parser can't resolve.
-      for (const r of this.db.all("SELECT id, from_node_id, call_text FROM edges WHERE project_id = ? AND source = 'llm_inferred'", [projectId]) as Row[]) {
-        if (!resolvedCalls.has(`${String(r.from_node_id)}\u0000${String(r.call_text)}`)) this.db.run('DELETE FROM edges WHERE id = ?', [String(r.id)]);
+      // An inferred edge stays only while its call is still one the parser can't resolve. One the agent
+      // added stays while the caller's code is what it was.
+      for (const r of this.db.all(
+        `SELECT e.id, e.edge_key, e.from_node_id, e.call_text, n.body_hash FROM edges e JOIN nodes n ON n.id = e.from_node_id
+         WHERE e.project_id = ? AND e.source = 'llm_inferred'`,
+        [projectId],
+      ) as Row[]) {
+        const holds = String(r.edge_key).startsWith(AGENT_EDGE)
+          ? String(r.edge_key).endsWith(`@${String(r.body_hash)}`)
+          : resolvedCalls.has(`${String(r.from_node_id)}\u0000${String(r.call_text)}`);
+        if (!holds) this.db.run('DELETE FROM edges WHERE id = ?', [String(r.id)]);
       }
 
       // ---- screens' and components' backend calls (spec §4e step 7) ----

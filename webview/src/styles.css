@@ -550,6 +550,8 @@ table.routes td.method {
 /* Message handlers and commands: entry points that aren't HTTP routes */
 .fm-method.method-msg { background: var(--vscode-charts-purple, #b180d7); }
 .fm-method.method-cmd { background: var(--vscode-charts-yellow, #cca700); }
+.fm-method.method-event { background: var(--vscode-charts-blue, #3794ff); }
+.fm-method.method-rpc { background: var(--vscode-charts-purple, #b180d7); }
 
 .fm-node-sub,
 .fm-node-file {
@@ -1411,4 +1413,64 @@ button.agent-step:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* ---- the agent's change on the map ---- */
+
+.fm-node.change-added {
+  outline: 2px solid var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+  outline-offset: 2px;
+}
+
+.fm-node.change-changed {
+  outline: 2px solid var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+  outline-offset: 2px;
+}
+
+.fm-node.change-removed {
+  outline: 2px dashed var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
+  outline-offset: 2px;
+  opacity: 0.55;
+}
+
+/* Not changed itself, but it leads to something that is. */
+.fm-node.change-impact {
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--vscode-gitDecoration-modifiedResourceForeground, #d29922) 30%, transparent);
+}
+
+.fm-badge.change-added {
+  color: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+  border: 1px solid currentColor;
+}
+
+.fm-badge.change-changed {
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+  border: 1px solid currentColor;
+}
+
+.fm-badge.change-removed {
+  color: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
+  border: 1px solid currentColor;
+}
+
+.react-flow__edge.change-added .react-flow__edge-path {
+  stroke: var(--vscode-gitDecoration-addedResourceForeground, #3fb950) !important;
+  stroke-width: 2px !important;
+}
+
+.react-flow__edge.change-removed .react-flow__edge-path {
+  stroke: var(--vscode-gitDecoration-deletedResourceForeground, #f85149) !important;
+  stroke-width: 2px !important;
+  stroke-dasharray: 6 4 !important;
+}
+
+.fm-group-change {
+  color: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+  font-weight: 600;
+}
+
+.agent-files button.link {
+  padding: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
 }

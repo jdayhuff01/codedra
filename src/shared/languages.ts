@@ -1,8 +1,8 @@
 // Source-file languages the indexer recognises. Only files with a known extension are recorded;
 // everything else (images, JSON, docs) is not code and is ignored silently.
 
-/** Languages Codedra reads in Phase 1: tree-sitter for code, a small reader for Prisma schema files. */
-export const PARSER_LANGUAGES: ReadonlySet<string> = new Set(['javascript', 'typescript', 'python', 'prisma']);
+/** Languages Codedra reads: tree-sitter for code (GDScript for Godot games), a small reader for Prisma schema files. */
+export const PARSER_LANGUAGES: ReadonlySet<string> = new Set(['javascript', 'typescript', 'python', 'prisma', 'gdscript']);
 
 const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
   '.js': 'javascript',
@@ -14,6 +14,7 @@ const EXTENSION_LANGUAGE: Readonly<Record<string, string>> = {
   '.cts': 'typescript',
   '.tsx': 'typescript',
   '.py': 'python',
+  '.gd': 'gdscript',
   '.prisma': 'prisma',
   '.go': 'go',
   '.java': 'java',

@@ -171,7 +171,11 @@ export function Inspector() {
                   ? 'What this message does'
                   : n.httpMethod === 'CMD'
                     ? 'What this command does'
-                    : 'What this route does'
+                    : n.httpMethod === 'EVENT'
+                      ? 'What happens when the engine calls this'
+                      : n.httpMethod === 'RPC'
+                        ? 'What this network call does'
+                        : 'What this route does'
         }
       >
         {n.description ? (

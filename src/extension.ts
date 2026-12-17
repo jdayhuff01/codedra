@@ -182,7 +182,46 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const show = (screen: Screen, options?: ShowOptions) => CodedraPanel.show(context.extensionUri, router, screen, options);
 
+  // The "before" side of a change's diffs: text from git, which has no file of its own.
+  const beforeTexts = new Map<string, string>();
+  const beforeChanged = new vscode.EventEmitter<vscode.Uri>();
+  const beforeUri = (file: string, side: 'before' | 'deleted', text: string) => {
+    const uri = vscode.Uri.from({ scheme: DIFF_SCHEME, path: `/${file}`, query: side });
+    beforeTexts.set(uri.toString(), text);
+    beforeChanged.fire(uri);
+    return uri;
+  };
+  context.subscriptions.push(
+    beforeChanged,
+    vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
+      onDidChange: beforeChanged.event,
+      provideTextDocumentContent: (uri) => beforeTexts.get(uri.toString()) ?? '',
+    }),
+  );
+
   const ui: UiActions = {
+    openDiff: async (file, before, afterFile) => {
+      const left = beforeUri(file, 'before', before);
+      const right = afterFile ? vscode.Uri.file(afterFile) : beforeUri(file, 'deleted', '');
+      // Beside, so the map stays on screen.
+      await vscode.commands.executeCommand('vscode.diff', left, right, `${path.basename(file)} (Codedra's change)`, {
+        viewColumn: vscode.ViewColumn.Beside,
+        preview: true,
+      });
+    },
+    openTerminal: async (folder) => {
+      if (!context.globalState.get<boolean>(TERMINAL_WARNING_KEY)) {
+        const open = 'Open terminal';
+        const choice = await vscode.window.showWarningMessage(
+          'This terminal runs in a copy of your project that has the change in it. The copy shares your .env files and installed packages, so the app uses the same database and settings as your own copy.',
+          { modal: true },
+          open,
+        );
+        if (choice !== open) return;
+        await context.globalState.update(TERMINAL_WARNING_KEY, true);
+      }
+      vscode.window.createTerminal({ name: "Codedra's change", cwd: folder }).show();
+    },
     openInEditor: (nodeId) => openInEditor(requireWs(), nodeId),
     setSelection: (nodeId) => {
       selection = nodeId;
@@ -392,6 +431,9 @@ export function deactivate(): void {
 }
 
 /** Opens the database for the first workspace folder. Returns null when no folder is open. */
+const DIFF_SCHEME = 'codedra-change';
+const TERMINAL_WARNING_KEY = 'codedra.worktreeTerminalWarned';
+
 function openWorkspace(context: vscode.ExtensionContext, settings: SettingsService, hooks: WorkspaceHooks): WorkspaceServices | null {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder || folder.uri.scheme !== 'file' || !context.storageUri) return null;
@@ -461,6 +503,12 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
       secretPatterns: () => settings.secretFiles(),
     },
     emit: hooks.emit,
+    parser: { load: loadParsers, exclude: hooks.excludes, maxFileSizeBytes: () => settings.maxFileSizeBytes() },
+    updateMap: async () => {
+      // An update already running may have read the files before they changed, so wait and go again.
+      if (updater.busy) await updater.update();
+      await updater.update();
+    },
   });
   void agent.init().catch((err) => console.warn('Codedra: could not tidy up after earlier agent sessions', err));
   workspace = { store, reader, project, scans, updater, agent };

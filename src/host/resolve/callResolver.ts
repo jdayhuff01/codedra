@@ -119,6 +119,17 @@ export class CallResolver {
       if (task.k === 'fn') return { k: 'node', target: fileNodeKey(task.file, task.key), by: by(file, task.file), fireAndForget: true };
     }
 
+    // Godot: `signal.connect(handler)` makes the engine call `handler` when the signal fires.
+    if (file.language === 'gdscript' && callee.k === 'mem' && callee.prop === 'connect' && call.args[0]) {
+      const arg = call.args[0];
+      const handler = arg.k === 'call' && arg.callee.k === 'mem' && arg.callee.prop === 'bind' ? arg.callee.obj : arg;
+      const target = this.index.valueOf(file.path, handler, fn);
+      // A `func(): …` handler is its own box, with its own arrow from here.
+      if (target.k === 'fn' && !this.index.fn(target.file, target.key)?.anonymous) {
+        return { k: 'node', target: fileNodeKey(target.file, target.key), by: by(file, target.file), fireAndForget: true };
+      }
+    }
+
     const value = this.index.valueOf(file.path, callee, fn);
     switch (value.k) {
       case 'fn': {

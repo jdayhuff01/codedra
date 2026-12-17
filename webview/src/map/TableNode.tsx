@@ -5,6 +5,7 @@ import { memo } from 'react';
 import type { MapNode, SchemaColumnView } from '../../../src/shared/protocol';
 import { TABLE_MAX_COLUMNS, tableSize } from './kinds';
 import { PlanBadges } from './plan';
+import type { ChangeMark } from './change';
 
 export type TableNodeData = {
   node: MapNode;
@@ -12,6 +13,7 @@ export type TableNodeData = {
   expanded?: boolean;
   hint?: string | null;
   planSteps?: number[];
+  change?: ChangeMark;
 };
 export type TableFlowNode = Node<TableNodeData, 'table'>;
 
@@ -32,7 +34,7 @@ function TableNodeView({ data }: NodeProps<TableFlowNode>) {
     <>
     <PlanBadges steps={data.planSteps} />
     <div
-      className={`fm-node fm-table kind-db emphasis-${emphasis}${expanded ? ' expanded' : ''}`}
+      className={`fm-node fm-table kind-db emphasis-${emphasis}${expanded ? ' expanded' : ''}${data.change ? ` change-${data.change}` : ''}`}
       style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}
       title={expanded ? undefined : node.description ?? node.name}
     >

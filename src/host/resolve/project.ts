@@ -43,6 +43,8 @@ export class ProjectIndex {
   private readonly importByLocal = new Map<string, Map<string, ParsedFile['imports'][number]>>();
   /** Method name → all function keys (`file#key`) of methods with that name, for the unique-name step. */
   readonly methodsByName = new Map<string, string[]>();
+  /** GDScript: `class_name` → the script that declares it. Any script can use these names. */
+  private readonly gdClasses = new Map<string, { file: string; key: string }>();
   private readonly valueCache = new Map<string, Value>();
   private readonly inProgress = new Set<string>();
   /** Context name → the components that render `<Name.Provider value={…}>` (spec §4e step 5.7). */
@@ -58,6 +60,7 @@ export class ProjectIndex {
         if (!list.some((p) => p.file === file.path && p.owner === el.owner)) list.push({ file: file.path, owner: el.owner });
         this.providers.set(name, list);
       }
+      for (const cls of file.classes) if (cls.globalName) this.gdClasses.set(cls.globalName, { file: file.path, key: cls.key });
       this.fnByKey.set(file.path, new Map(file.functions.map((f) => [f.key, f])));
       this.classByKey.set(file.path, new Map(file.classes.map((c) => [c.key, c])));
       this.importByLocal.set(file.path, new Map(file.imports.map((i) => [i.local, i])));
@@ -103,12 +106,20 @@ export class ProjectIndex {
     if (parsed?.shapes?.[name]) return { k: 'shape', file, name };
     const imp = this.importByLocal.get(file)?.get(name);
     if (imp) return this.importTarget(file, imp.source, imp.imported, 0);
+    const script = parsed?.language === 'gdscript' ? this.gdClasses.get(name) : undefined;
+    if (script) return { k: 'class', file: script.file, key: script.key };
     return { k: 'global', name };
   }
 
   /** What `import { imported } from source` refers to, from inside `fromFile`. */
   importTarget(fromFile: string, source: string, imported: string, depth: number): Def {
     const parsed = this.files.get(fromFile);
+    if (parsed?.language === 'gdscript') {
+      // `preload("res://x.gd")` is that script's class.
+      const found = this.modules.resolveGd(source);
+      const cls = found.k === 'file' ? this.files.get(found.path)?.classes.find((c) => c.script) : undefined;
+      return found.k === 'file' && cls ? { k: 'class', file: found.path, key: cls.key } : { k: 'missing' };
+    }
     const target = parsed?.language === 'python' ? this.modules.resolvePy(fromFile, source) : this.modules.resolveJs(fromFile, source);
     if (target.k === 'pkg') {
       return { k: 'pkg', pkg: target.pkg, path: imported === '*' || imported === 'default' ? pySubpath(source) : [...pySubpath(source), imported] };
@@ -233,7 +244,14 @@ export class ProjectIndex {
           const classKey = this.enclosingClass(file, fn);
           if (classKey) return expr.name === 'self' ? { k: 'instance', file, classKey } : { k: 'class', file, key: classKey };
         }
-        return this.valueOfDef(this.defOf(file, expr.name, fn), depth + 1);
+        const def = this.defOf(file, expr.name, fn);
+        // GDScript calls its own (and inherited) methods by bare name.
+        if (def.k === 'global' && parsed?.language === 'gdscript') {
+          const classKey = this.enclosingClass(file, fn);
+          const method = classKey ? this.member({ k: 'instance', file, classKey }, expr.name, depth + 1) : null;
+          if (method?.k === 'fn') return method;
+        }
+        return this.valueOfDef(def, depth + 1);
       }
       case 'this': {
         const classKey = this.enclosingClass(file, fn);

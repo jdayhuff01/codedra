@@ -594,4 +594,12 @@ export const MIGRATIONS: readonly Migration[] = [
       ALTER TABLE agent_sessions ADD COLUMN tools_json TEXT;
     `,
   },
+  {
+    // Change previews (2026-12-10, Phase 2 build step 5). A description the agent wrote for a box it
+    // added or changed is marked as its own when the change is applied.
+    version: 10,
+    sql: /* sql */ `
+      ALTER TABLE nodes ADD COLUMN description_by TEXT;
+    `,
+  },
 ];

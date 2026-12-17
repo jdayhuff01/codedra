@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 (Preview)
+
+- Godot games written in GDScript: scripts, the calls between them, and the engine's callbacks, signal handlers and `@rpc` functions as entry points.
+- Codedra's own coding agent, in the Agent view. It works in a separate git worktree, so your files don't change until you click Apply. Needs a git repository and your Anthropic API key. What the agent reads, its edits and the output of commands it runs are sent to Anthropic's API; its worktrees are kept in the extension's storage folder.
+- Plan first: the agent shows a plan, with numbered steps on the map boxes they touch, before it changes anything.
+- Change preview: boxes and arrows the agent adds, edits or removes are highlighted on the map, with each changed file's diff one click away.
+
 ## 0.1.0 (Preview)
 
 First release.

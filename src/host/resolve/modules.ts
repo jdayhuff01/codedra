@@ -74,6 +74,17 @@ export class ModuleResolver {
     return found?.k === 'file' ? found.path : null;
   }
 
+  /**
+   * `res://scripts/view.gd` → the project file. `res://` is the folder holding project.godot, which may be
+   * a subfolder of the workspace, so a path that isn't found from the root is looked for under any folder.
+   */
+  resolveGd(source: string): ModuleTarget {
+    const rel = source.replace(/^res:\/\//, '').replace(/^\/+/, '');
+    if (this.files.has(rel)) return { k: 'file', path: rel };
+    for (const f of this.files) if (f.endsWith(`/${rel}`)) return { k: 'file', path: f };
+    return { k: 'missing' };
+  }
+
   hasFile(file: string): boolean {
     return this.files.has(file);
   }

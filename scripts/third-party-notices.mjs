@@ -40,6 +40,13 @@ const GRAMMARS = [
   { name: 'tree-sitter-javascript', version: '0.25.0', files: 'tree-sitter-javascript.wasm' },
   { name: 'tree-sitter-typescript', version: '0.23.2', files: 'tree-sitter-typescript.wasm, tree-sitter-tsx.wasm' },
   { name: 'tree-sitter-python', version: '0.25.0', files: 'tree-sitter-python.wasm' },
+  // Built from source by scripts/build-gdscript-grammar.mjs: the package ships no .wasm.
+  {
+    name: 'tree-sitter-gdscript',
+    version: '6.1.0',
+    files: 'tree-sitter-gdscript.wasm',
+    url: 'https://github.com/PrestonKnopp/tree-sitter-gdscript',
+  },
 ];
 
 /** Packages published without a LICENSE file: the package whose license text they share. */
@@ -93,7 +100,7 @@ for (const g of GRAMMARS) {
     text = m?.[1] ?? null;
   }
   if (!text) throw new Error(`${g.name}: pass the folder holding its unpacked npm package`);
-  sections.push({ title: `${g.name} ${g.version}`, license: 'MIT', url: `https://github.com/tree-sitter/${g.name}`, note: `Shipped as ${g.files} (compiled grammar).`, text });
+  sections.push({ title: `${g.name} ${g.version}`, license: 'MIT', url: g.url ?? `https://github.com/tree-sitter/${g.name}`, note: `Shipped as ${g.files} (compiled grammar).`, text });
 }
 
 const out = [

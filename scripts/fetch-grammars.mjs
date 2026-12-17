@@ -2,6 +2,7 @@
 // The grammar npm packages build native code on install (node-gyp), which often fails on Windows,
 // so instead of installing them we download each package and copy out its prebuilt .wasm file.
 // Usage: node scripts/fetch-grammars.mjs
+// GDScript's grammar ships no .wasm, so it's built from source: node scripts/build-gdscript-grammar.mjs
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

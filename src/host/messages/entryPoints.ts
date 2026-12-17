@@ -14,7 +14,7 @@ import type { ProjectIndex } from '../resolve/project';
 export const MESSAGE_METHOD = 'MSG';
 export const COMMAND_METHOD = 'CMD';
 /** Route methods that aren't HTTP: never matched against URLs. */
-export const ENTRY_METHODS: ReadonlySet<string> = new Set([MESSAGE_METHOD, COMMAND_METHOD]);
+export const ENTRY_METHODS: ReadonlySet<string> = new Set([MESSAGE_METHOD, COMMAND_METHOD, 'EVENT', 'RPC']);
 
 /** Fields of a message object that hold its name, in order of preference. */
 const NAME_FIELDS = ['type', 'command', 'method', 'action'];
@@ -283,7 +283,7 @@ function callbackKey(index: ProjectIndex, file: string, expr: Expr, fn: Function
   return v.k === 'fn' ? fileNodeKey(v.file, v.key) : null;
 }
 
-function entryNode(key: string, method: string, path: string, name: string, file: string, line: number | null, signature: string): GraphNode {
+export function entryNode(key: string, method: string, path: string, name: string, file: string, line: number | null, signature: string): GraphNode {
   return {
     symbolKey: key,
     kind: 'route',
@@ -305,7 +305,7 @@ function entryNode(key: string, method: string, path: string, name: string, file
   };
 }
 
-function entryEdge(from: string, to: string, order: number, line: number | null, text: string): GraphEdge {
+export function entryEdge(from: string, to: string, order: number, line: number | null, text: string): GraphEdge {
   return { from, to, kind: 'handler', order, seq: 0, callLine: line, callText: text, args: [], fireAndForget: false, resolvedBy: 'parser' };
 }
 

@@ -82,6 +82,38 @@ const DEFINITIONS: readonly ToolDefinition[] = [
     readOnly: true,
   },
   {
+    name: 'map_changes',
+    description: 'What your edits have done to the map so far: boxes added, changed and removed, and arrows added and removed, with their IDs. Use it to check that the change reaches what you meant it to.',
+    properties: {},
+    required: [],
+    readOnly: true,
+  },
+  {
+    name: 'map_add_link',
+    description: "Add an arrow the parser can't see in your changed code, such as a callback or a dynamic call. You must quote the call exactly, and it's checked against the file.",
+    properties: {
+      from_id: text('The box that makes the call.'),
+      to_id: text('The box that gets called.'),
+      file: text('The file the call is in, relative to the workspace root.'),
+      line: int('The line the call is on.'),
+      call_text: text('The call exactly as written there.'),
+    },
+    required: ['from_id', 'to_id', 'file', 'line', 'call_text'],
+    readOnly: false,
+  },
+  {
+    name: 'map_set_description',
+    description: 'Describe a box your change adds or edits, for the map. Do this once its code is finished: if the code changes again, the description is dropped. IDs come from map_changes.',
+    properties: {
+      id: text('A box your change adds or edits.'),
+      description: text('What it does and why, in one to three plain sentences.'),
+      inputs: list('What it takes in.', object('One input.', { name: text('Its name.'), meaning: text('What it is, in a few words.') }, ['name', 'meaning'])),
+      outputs: list('What it gives back or writes.', object('One output.', { name: text('Its name.'), meaning: text('What it is, in a few words.') }, ['name', 'meaning'])),
+    },
+    required: ['id', 'description'],
+    readOnly: false,
+  },
+  {
     name: 'read_file',
     description: 'Read a file with line numbers, at most 400 lines per call.',
     properties: {
@@ -256,6 +288,8 @@ export async function runTool(name: string, input: Record<string, unknown>, { fi
       return map.getFlow(str('route_id'));
     case 'map_impact':
       return map.impact(str('id'));
+    case 'map_changes':
+      return map.changes();
     case 'read_file':
       return files.readFile(str('path'), num('start_line'), num('end_line'));
     case 'list_dir':
@@ -286,6 +320,12 @@ export function toolTitle(name: string, input: unknown): string {
       return "Follow a route's flow";
     case 'map_impact':
       return 'Check what a change would affect';
+    case 'map_changes':
+      return 'Check the changes on the map';
+    case 'map_add_link':
+      return 'Add an arrow to the map';
+    case 'map_set_description':
+      return 'Describe a box on the map';
     case 'read_file':
       return `Read ${v('path')}`;
     case 'list_dir':

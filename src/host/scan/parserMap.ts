@@ -15,6 +15,7 @@ import type { ParsedFile } from '../parser/types';
 import { CallResolver, type DefinitionLookup } from '../resolve/callResolver';
 import { ModuleResolver, parseTsPaths, type TsPathConfig } from '../resolve/modules';
 import { ProjectIndex } from '../resolve/project';
+import { addGodotEntryPoints } from '../resolve/godot';
 import { RouteDetector } from '../resolve/routes';
 import { emptySchema, type DbSchema } from '../schema/model';
 import { addSchemaNodes, buildSchema } from '../schema/schema';
@@ -148,6 +149,7 @@ export async function buildParserMap(options: ParserMapOptions): Promise<ParserM
   const manifest = await readExtensionManifest(root);
   const panelFiles = new Set(apps.length ? frontendFiles(index, apps, backendFilesOf(graph)).map((f) => f.path) : []);
   const entryPoints = addEntryPoints(graph, index, sends, manifest, panelFiles);
+  addGodotEntryPoints(graph, index);
   onProgress?.('routes', 1, 1);
   check();
 

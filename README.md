@@ -22,6 +22,7 @@ A VS Code extension that draws an interactive map of how your app works: the rou
 |---|---|
 | TypeScript, JavaScript (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`) | Yes |
 | Python | Yes |
+| GDScript (`.gd`, Godot games) | Yes |
 | Other languages | Counted on the scan screen and skipped |
 
 ### Backends (routes and flows)
@@ -30,6 +31,7 @@ A VS Code extension that draws an interactive map of how your app works: the rou
 |---|---|
 | **Express** (Node.js) | Supported: `app.get(...)`, `Router()`, `router.route()`, mounted routers, middleware chains |
 | **FastAPI** (Python) | Supported: decorators, `APIRouter` prefixes, `Depends(...)` dependencies, middleware |
+| **Godot** (GDScript) | Supported: `class_name` and `preload` links between scripts, typed variables, signal connections, `@rpc` functions. The engine's callbacks (`_ready`, `_process`, `_input`…), signal handlers and `@rpc` functions are the entry points, shown as `EVENT` and `RPC` boxes. Scenes (`.tscn`) and autoloads aren't read yet |
 | Koa, Fastify, NestJS, Hono, Next.js API routes | Detected and reported on the scan screen, not mapped yet |
 | Django, Flask, Starlette, Sanic, Tornado, aiohttp | Detected and reported on the scan screen, not mapped yet |
 
@@ -154,7 +156,7 @@ Other scripts:
 |---|---|
 | `src/extension.ts` | Activation, commands, file watchers |
 | `src/host/indexer/` | Walks the workspace, applies ignore rules, detects frameworks |
-| `src/host/parser/` | Tree-sitter extraction for JavaScript, TypeScript and Python |
+| `src/host/parser/` | Tree-sitter extraction for JavaScript, TypeScript, Python and GDScript |
 | `src/host/resolve/` | Call resolution, route detection, databases and services |
 | `src/host/frontend/` | Screens, components and their backend calls |
 | `src/host/messages/` | Message handlers and commands as entry points |
@@ -164,7 +166,7 @@ Other scripts:
 | `src/host/store/` | SQLite storage and migrations |
 | `src/host/scan/` | Full scans and incremental updates |
 | `webview/src/` | The React UI: map, Inspector and setup screens |
-| `fixtures/` | Small Express, FastAPI, React Native, React and VS Code extension apps the tests scan |
+| `fixtures/` | Small Express, FastAPI, React Native, React, VS Code extension and Godot apps the tests scan |
 | `test/` | Tests |
 
 ## License

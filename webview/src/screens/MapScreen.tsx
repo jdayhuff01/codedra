@@ -15,9 +15,10 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit } from '../../../src/shared/protocol';
+import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit } from '../../../src/shared/protocol';
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
+import { arrowMarks, changeMarks, changeShape, diffPathOf, groupCounts, withChange } from '../map/change';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
@@ -149,6 +150,15 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const shownPlan = useRef<string | null>(null);
   /** Which view `laid` was made for. */
   const laidFor = useRef('');
+  /** The agent's open change, drawn on top of the map unless the Change box is unticked. */
+  const [change, setChange] = useState<ChangeOverlay | null>(null);
+  const [showChange, setShowChange] = useState(true);
+  const diff = showChange ? change?.diff ?? null : null;
+  const diffRef = useRef(diff);
+  diffRef.current = diff;
+  const shape = diff ? changeShape(diff) : '';
+  /** The last "show on map" request for the change that has been brought into view. */
+  const shownChange = useRef(0);
 
   // Route list and groups; reloaded whenever the map changes.
   useEffect(() => {
@@ -172,6 +182,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
       onEvent('map.focusDatabase', ({ databaseId }) => setView({ kind: 'schema', id: databaseId })),
       onEvent('plan.overlay', setPlan),
+      onEvent('change.overlay', setChange),
       onEvent('selection.changed', ({ nodeId }) => {
         setSelected(nodeId);
         if (nodeId) setPlanStep(null);
@@ -183,6 +194,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       }),
     ];
     void request('plan.getOverlay').then(setPlan);
+    void request('change.getOverlay').then(setChange);
     // Opening the map with something already selected: centre on it.
     request('selection.get').then(({ nodeId }) => {
       setSelected(nodeId);
@@ -324,7 +336,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           around.add(view.id);
           graph = { ...graph, nodes: graph.nodes.filter((n) => around.has(n.id)), edges: graph.edges.filter((e) => around.has(e.from) && around.has(e.to)) };
         }
-        const visible = visibleGraph(graph, showAll || view.kind === 'focus', screenLinks);
+        const seen = visibleGraph(graph, showAll || view.kind === 'focus', screenLinks);
+        const open = diffRef.current;
+        const visible = open ? { ...withChange(graph, seen, open, view), hidden: seen.hidden } : seen;
         const positions = await layout(visible.nodes, visible.edges);
         const colour = new Map(graph.groups.map((g) => [g.id, { name: g.name, color: g.color }]));
         const context = new Set(graph.contextNodeIds);
@@ -344,7 +358,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         };
       }
       if (cancelled) return;
-      laidFor.current = `${encode(view)}|${showAll}`;
+      laidFor.current = `${encode(view)}|${showAll}|${shape}`;
       setLaid(next);
       setLoading(false);
       requestAnimationFrame(() => {
@@ -361,7 +375,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     return () => {
       cancelled = true;
     };
-  }, [view, showAll, screenLinks, reloadKey]);
+  }, [view, showAll, screenLinks, reloadKey, shape]);
 
   // When the selection is something not on screen, switch to a view that has it, then centre on it.
   useEffect(() => {
@@ -430,16 +444,31 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     });
   }, [laid, lit, selected, groupFlow, expanded, grow]);
 
+  // The change on top: boxes marked added, edited, removed or reached by it; counts on groups.
+  const changedNodes = useMemo<Node[]>(() => {
+    if (!diff) return viewNodes;
+    const marks = changeMarks(diff);
+    const counts = groupCounts(diff);
+    return viewNodes.map((n): Node => {
+      if (n.type === 'featureGroup') return counts.has(n.id) ? { ...n, data: { ...n.data, changes: counts.get(n.id) } } : n;
+      return marks.has(n.id) ? { ...n, data: { ...n.data, change: marks.get(n.id) } } : n;
+    });
+  }, [viewNodes, diff]);
+
   // The plan on top: step numbers on its boxes and groups, placeholders for new ones, one step lit.
   const nodes = useMemo<Node[]>(() => {
-    if (!plan || !laid) return viewNodes;
+    if (!plan || !laid) return changedNodes;
     const steps = planSteps(plan.plan);
-    const badged = viewNodes.map((n): Node => {
+    const badged = changedNodes.map((n): Node => {
       const numbers = (n.type === 'featureGroup' ? steps.groups : steps.nodes).get(n.id);
       return numbers ? { ...n, data: { ...n.data, planSteps: numbers } } : n;
     });
     const kind = view?.kind;
-    const planned = laid.mode === 'code' && (kind === 'all' || kind === 'group') ? plannedNodes(plan.plan, laid.nodes, view?.kind === 'group' ? view.id : null) : [];
+    // A placeholder goes once the change has the real box.
+    const built = new Set(diff?.added.map((b) => `${b.filePath}:${b.name}`));
+    const planned = (laid.mode === 'code' && (kind === 'all' || kind === 'group') ? plannedNodes(plan.plan, laid.nodes, view?.kind === 'group' ? view.id : null) : []).filter(
+      (n) => !built.has(`${n.data.box.filePath}:${n.data.box.name}`),
+    );
     const all: Node[] = [...badged, ...planned];
     if (!planStep || lit || groupFlow) return all;
     const { boxes, groups } = stepIds(plan.plan, planStep);
@@ -448,12 +477,41 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       if (n.type === 'code' || n.type === 'table') return { ...n, data: { ...n.data, emphasis: on ? 'lit' : 'dim' } };
       return { ...n, className: on ? 'fm-lit' : 'fm-dim' };
     });
-  }, [viewNodes, plan, planStep, laid, view, lit, groupFlow]);
+  }, [changedNodes, diff, plan, planStep, laid, view, lit, groupFlow]);
+
+  // "Show on map" for the change: tick the box, and fit what it touches, in Everything if need be.
+  useEffect(() => {
+    if (!change || change.focusSeq === shownChange.current) return;
+    if (!showChange) {
+      setShowChange(true);
+      return;
+    }
+    if (!laid || !view || laidFor.current !== `${encode(view)}|${showAll}|${shape}`) return;
+    const touched = [...change.diff.added, ...change.diff.changed, ...change.diff.removed];
+    const ids = new Set(touched.map((b) => b.id));
+    const groupIds = new Set(touched.map((b) => b.groupId));
+    const present = nodes.filter((n) => ids.has(n.id) || (n.type === 'featureGroup' && groupIds.has(n.id)));
+    const complete = laid.mode === 'groups' ? present.length > 0 : present.length >= ids.size;
+    if (!complete && !(view.kind === 'all' && showAll)) {
+      setHistory([]);
+      setShowAll(true);
+      setView({ kind: 'all' });
+      return;
+    }
+    shownChange.current = change.focusSeq;
+    centreOn.current = null;
+    setExpanded(null);
+    setPlanStep(null);
+    if (selected) void request('selection.set', { nodeId: null });
+    requestAnimationFrame(() => {
+      if (present.length) void flow.fitView({ nodes: present.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.1, duration: 300 });
+    });
+  }, [change, showChange, laid, view, showAll, shape, nodes, selected, flow]);
 
   // "Show on map" from the chat: bring the step's boxes (or the whole plan's) into view, switching to
   // Everything when this view doesn't have them all.
   useEffect(() => {
-    if (!plan || !laid || !view || laidFor.current !== `${encode(view)}|${showAll}`) return;
+    if (!plan || !laid || !view || laidFor.current !== `${encode(view)}|${showAll}|${shape}`) return;
     const asked = `${plan.sessionId}:${plan.focusSeq}`;
     if (shownPlan.current === asked) return;
     const numbers = plan.focusStep ? [plan.focusStep] : plan.plan.steps.map((_, i) => i + 1);
@@ -476,7 +534,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     requestAnimationFrame(() => {
       if (present.length) void flow.fitView({ nodes: present.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.1, duration: 300 });
     });
-  }, [plan, laid, view, showAll, nodes, selected, flow]);
+  }, [plan, laid, view, showAll, shape, nodes, selected, flow]);
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
@@ -486,8 +544,13 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         return { ...e, className: `${e.className} ${on ? 'lit' : 'dim'}`, zIndex: on ? 1 : 0 };
       });
     }
-    return laid.edges.map((e) => toFlowEdge(e, lit, view?.kind === 'route'));
-  }, [laid, lit, view, groupFlow]);
+    const marks = diff ? arrowMarks(diff) : null;
+    return laid.edges.map((e) => {
+      const edge = toFlowEdge(e, lit, view?.kind === 'route');
+      const mark = marks?.get(`${e.from}>${e.to}`);
+      return mark ? { ...edge, className: `${edge.className} change-${mark}`, zIndex: 1 } : edge;
+    });
+  }, [laid, lit, view, groupFlow, diff]);
 
   const routes = overview?.routes ?? [];
   const screens = overview?.screens ?? [];
@@ -587,6 +650,12 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           )}
         </select>
         <Search />
+        {change && (
+          <label className="map-check" title="Show what the agent's change adds, edits and removes. Click a marked box to see its code.">
+            <input type="checkbox" checked={showChange} onChange={(e) => setShowChange(e.target.checked)} />
+            Change ({change.diff.added.length + change.diff.changed.length + change.diff.removed.length})
+          </label>
+        )}
         {plan && (
           <span className="map-plan">
             <select
@@ -677,6 +746,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             // A box the plan will create has nothing to open yet.
             if (n.type === 'planned') return;
             setPlanStep(null);
+            // A box the change touches opens its diff.
+            const file = diff && diffPathOf(diff, n.id);
+            if (file && change && expanded !== n.id) void request('change.openDiff', { changeId: change.changeId, path: file });
+            // A new box isn't on the map yet: it only expands, to show its description.
+            if (n.id.startsWith('change:')) {
+              setExpanded(n.id);
+              return;
+            }
             if (n.type === 'code' && (n as CodeFlowNode).data.node.kind === 'missing') return;
             // First click: the box shows its whole description and what it's connected to lights up.
             if (expanded !== n.id) {

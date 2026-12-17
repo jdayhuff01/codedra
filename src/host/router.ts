@@ -22,6 +22,10 @@ export interface WorkspaceServices {
 
 /** Things only the extension (VS Code UI) can do. */
 export interface UiActions {
+  /** VS Code's diff editor: a file's earlier text beside the worktree's copy (null when the change deletes it). */
+  openDiff(path: string, before: string, afterFile: string | null): Promise<void>;
+  /** A terminal in the change's worktree, so the user can run it before applying. */
+  openTerminal(folder: string): Promise<void>;
   openInEditor(nodeId: string): Promise<void>;
   setSelection(nodeId: string | null): void;
   getSelection(): string | null;
@@ -166,6 +170,16 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     'agent.openSetup': () => ui.openSetup(),
     'change.apply': (payload) => requireWorkspace().agent.applyChange(payload.changeId, payload.allowConflicts),
     'change.discard': (payload) => requireWorkspace().agent.discardChange(payload.changeId),
+    'change.getOverlay': () => workspace()?.agent.changeOverlay() ?? null,
+    'change.showOnMap': (payload) => {
+      requireWorkspace().agent.showChange(payload.changeId);
+      ui.revealMap();
+    },
+    'change.openDiff': async (payload) => {
+      const file = await requireWorkspace().agent.changedFile(payload.changeId, payload.path);
+      await ui.openDiff(payload.path, file.before, file.after);
+    },
+    'change.openTerminal': async (payload) => ui.openTerminal(await requireWorkspace().agent.changeFolder(payload.changeId)),
   };
 
   return async (request: RequestEnvelope): Promise<unknown> => {
