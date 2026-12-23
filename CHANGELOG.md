@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (Preview)
 
-- The agent now edits your files directly, on the branch you have checked out. The separate worktree, Apply and Discard are gone: review, commit or undo with git.
-- The map shows how your files differ from your branch on GitHub, committed or not, whether you or the agent made the change.
+- The agent now edits your files directly, on the branch you have checked out. The separate worktree, Apply, Discard and "Open terminal in change" are gone: review, commit or undo with git. It doesn't commit or push unless you ask.
+- The map shows how your files differ from your branch on GitHub, committed or not, whether you or the agent made the change. The highlights clear once you push.
+- A branch that isn't on GitHub yet is compared with the default branch, and a repository with no remote with its last commit.
+- The Agent view lists the files that differ, with each file's diff and "Show on map".
+- The agent's descriptions go on the map as soon as it writes them.
+- Saving a GDScript file now updates the map.
+- If you have an agent change from 0.2.0 that you haven't applied, apply it before updating: this version can't show it.
 
 ## 0.2.0 (Preview)
 
