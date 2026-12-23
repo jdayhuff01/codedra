@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (Preview)
 
 - Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them.
 

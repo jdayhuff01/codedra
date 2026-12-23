@@ -2,7 +2,7 @@
   "name": "codedra",
   "displayName": "Codedra",
   "description": "An interactive map of how your app works: routes, the code behind them, screens, and the database, described in plain English. Stay connected to code your AI agents write.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "jdayhuff01",
   "preview": true,
   "license": "MIT",
