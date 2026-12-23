@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BetaMessageParam, BetaTool } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import type { Database } from 'node-sqlite3-wasm';
-import type { AgentEffort, AgentPlan, AgentStatus, ChangedFileInfo, MapDiff, ToolCallStatus } from '../../shared/protocol';
+import type { AgentEffort, AgentPlan, AgentStatus, ToolCallStatus } from '../../shared/protocol';
 import { now } from './store';
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
@@ -50,18 +50,6 @@ export interface ToolCallRow {
   status: ToolCallStatus;
   permission: Permission | null;
   resultPreview: string | null;
-}
-
-export interface ChangeRow {
-  id: string;
-  sessionId: string;
-  baseCommit: string;
-  worktreePath: string;
-  status: 'open' | 'applied' | 'discarded' | 'failed';
-  files: ChangedFileInfo[];
-  linesAdded: number;
-  linesRemoved: number;
-  mapDiff: MapDiff | null;
 }
 
 export class AgentStore {
@@ -130,17 +118,15 @@ export class AgentStore {
   }
 
   /**
-   * Deletes old sessions in full (messages, tool calls, change rows). Their `llm_calls` stay, with the
-   * session cleared, so usage totals don't change. A session with an open change is never deleted.
+   * Deletes old sessions in full (messages and tool calls). Their `llm_calls` stay, with the
+   * session cleared, so usage totals don't change. Age is counted from the last message.
    */
   deleteOldSessions(projectId: string, today = new Date()): number {
     const cutoff = new Date(today.getTime() - RETENTION_DAYS * 86_400_000).toISOString();
     const old = this.db.all(
       `SELECT s.id FROM agent_sessions s
        WHERE s.project_id = ?
-         AND NOT EXISTS (SELECT 1 FROM changes c WHERE c.session_id = s.id AND c.status = 'open')
          AND COALESCE(
-               (SELECT MAX(c.finished_at) FROM changes c WHERE c.session_id = s.id),
                (SELECT MAX(m.created_at) FROM agent_messages m WHERE m.session_id = s.id),
                s.created_at) < ?`,
       [projectId, cutoff],
@@ -198,68 +184,6 @@ export class AgentStore {
     }));
   }
 
-  // ---- changes ----
-
-  addChange(change: { id: string; sessionId: string; baseCommit: string; worktreePath: string }): void {
-    this.db.run(`INSERT INTO changes (id, session_id, base_commit, worktree_path, status, created_at) VALUES (?, ?, ?, ?, 'open', ?)`, [
-      change.id, change.sessionId, change.baseCommit, change.worktreePath, now(),
-    ]);
-  }
-
-  openChange(sessionId: string): ChangeRow | null {
-    const r = this.db.get(`SELECT * FROM changes WHERE session_id = ? AND status = 'open'`, [sessionId]) as Row | null;
-    return r ? toChange(r) : null;
-  }
-
-  change(id: string): ChangeRow | null {
-    const r = this.db.get('SELECT * FROM changes WHERE id = ?', [id]) as Row | null;
-    return r ? toChange(r) : null;
-  }
-
-  /** Every open change in the project, so cleanup knows which worktrees to keep. */
-  openChangeIds(projectId: string): string[] {
-    const rows = this.db.all(
-      `SELECT c.id FROM changes c JOIN agent_sessions s ON s.id = c.session_id WHERE s.project_id = ? AND c.status = 'open'`,
-      [projectId],
-    ) as Row[];
-    return rows.map((r) => String(r.id));
-  }
-
-  setChangeSummary(id: string, files: ChangedFileInfo[], linesAdded: number, linesRemoved: number): void {
-    this.db.run('UPDATE changes SET files_json = ?, files_changed = ?, lines_added = ?, lines_removed = ? WHERE id = ?', [
-      JSON.stringify(files), files.length, linesAdded, linesRemoved, id,
-    ]);
-  }
-
-  setMapDiff(id: string, diff: MapDiff): void {
-    this.db.run('UPDATE changes SET map_diff_json = ? WHERE id = ?', [JSON.stringify(diff), id]);
-  }
-
-  /** The project's open change that was worked on most recently. */
-  latestOpenChange(projectId: string): ChangeRow | null {
-    const r = this.db.get(
-      `SELECT c.* FROM changes c JOIN agent_sessions s ON s.id = c.session_id
-       WHERE s.project_id = ? AND c.status = 'open' ORDER BY s.updated_at DESC LIMIT 1`,
-      [projectId],
-    ) as Row | null;
-    return r ? toChange(r) : null;
-  }
-
-  finishChange(id: string, status: 'applied' | 'discarded' | 'failed', withConflicts = false): void {
-    this.db.run('UPDATE changes SET status = ?, applied_with_conflicts = ?, finished_at = ? WHERE id = ?', [status, withConflicts ? 1 : 0, now(), id]);
-  }
-
-  /** Whether the user threw away a change since the conversation last moved, so the agent needs telling. */
-  discardedSinceLastMessage(sessionId: string): boolean {
-    return Boolean(
-      this.db.get(
-        `SELECT 1 AS yes FROM changes WHERE session_id = ? AND status = 'discarded'
-           AND finished_at >= (SELECT MAX(created_at) FROM agent_messages WHERE session_id = ?)`,
-        [sessionId, sessionId],
-      ),
-    );
-  }
-
   // ---- always-allowed commands ----
 
   allowedPrefixes(projectId: string): string[] {
@@ -290,19 +214,5 @@ function toSession(r: Row): SessionRow {
     budgetUsd: Number(r.budget_usd),
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
-  };
-}
-
-function toChange(r: Row): ChangeRow {
-  return {
-    id: String(r.id),
-    sessionId: String(r.session_id),
-    baseCommit: String(r.base_commit),
-    worktreePath: String(r.worktree_path),
-    status: String(r.status) as ChangeRow['status'],
-    files: JSON.parse(String(r.files_json)) as ChangedFileInfo[],
-    linesAdded: Number(r.lines_added),
-    linesRemoved: Number(r.lines_removed),
-    mapDiff: r.map_diff_json === null ? null : (JSON.parse(String(r.map_diff_json)) as MapDiff),
   };
 }

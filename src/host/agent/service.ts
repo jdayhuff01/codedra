@@ -6,8 +6,6 @@
 //  - Every tool call gets a result, even when the user stops it, or the next request would be refused.
 //  - No tool runs from a reply that was refused or cut off.
 //  - One session works at a time per workspace.
-import { existsSync } from 'node:fs';
-import * as path from 'node:path';
 import type {
   BetaContentBlock,
   BetaContentBlockParam,
@@ -24,9 +22,6 @@ import type {
   AgentSessionSummary,
   AgentSessionView,
   AgentState,
-  ApplyChangeResult,
-  ChangeOverlay,
-  DiffBox,
   EventMap,
   EventType,
   PermissionAnswer,
@@ -34,22 +29,21 @@ import type {
   PlanStepStatus,
   ToolCallStatus,
 } from '../../shared/protocol';
-import type { Parsers } from '../parser/treeSitter';
-import type { ParseCache } from '../scan/parserMap';
+import type { BranchChanges } from '../changes/branchChanges';
+import { checkLink, saveLink, type DiffEnd } from '../changes/mapDiff';
+import { initRepository, NoCommitsError, NotARepositoryError, openRepository } from '../changes/repository';
 import { LlmBadStreamError, LlmCancelledError, LlmClient, type StreamTransport, type Transport } from '../llm/client';
-import { AgentStore, type ChangeRow, type SessionRow } from '../store/agentStore';
+import { AgentStore, type SessionRow } from '../store/agentStore';
 import { LlmStore } from '../store/llmStore';
 import { now, type Store } from '../store/store';
 import { classifyCommand, isAllowedWithoutAsking } from './commandPolicy';
 import { FileTools, type ToolOutput } from './fileTools';
-import { buildMapDiff, checkLink, describeBox, parseWorktree, saveToMap, summarizeDiff, type DiffEnd } from './mapDiff';
 import { MapTools } from './mapTools';
 import { blockedInPlanMode, buildPlan, planAsText } from './plan';
 import { buildSystemPrompt } from './prompt';
 import { runCommand } from './runCommand';
 import { SecretFiles } from './secrets';
 import { AGENT_TOOLS, checkInput, isReadOnlyTool, originalTools, runTool, toolTitle } from './tools';
-import { newChangeId, NoCommitsError, NotARepositoryError, Worktrees, type WorktreeInfo } from './worktrees';
 
 const MAX_TURNS = 100;
 const MAX_TOKENS = 64_000;
@@ -62,7 +56,6 @@ const PROGRESS_UPDATE_MODELS = new Set(['claude-sonnet-5-5', 'claude-opus-5-5', 
 /** A note to the model inside a user message; the chat doesn't show it. */
 const NOTE_PREFIX = '<codedra-note>';
 const note = (text: string) => `${NOTE_PREFIX}${text}</codedra-note>`;
-const DISCARDED_NOTE = note('The user discarded your change: those edits are gone, and the files are as they were before it.');
 const PLAN_FIRST_NOTE = note("You're in plan mode. Work out the change and present it with exit_plan_mode before changing anything. A question that needs no change can just be answered.");
 const APPROVED_MESSAGE = 'The plan is approved. Go ahead.';
 
@@ -81,8 +74,6 @@ export interface AgentServiceOptions {
   projectName: string;
   /** The open folder. */
   root: string;
-  /** Where worktrees are kept: the extension's storage for this workspace. */
-  storageDir: string;
   /** Null when there is no API key. */
   llm: () => Promise<AgentLlm | null>;
   settings: {
@@ -92,13 +83,9 @@ export interface AgentServiceOptions {
   };
   emit: <T extends EventType>(type: T, payload: EventMap[T]) => void;
   maxTurns?: number;
-  /** What it takes to parse a worktree for the change's map diff. Without it there's no diff. */
-  parser?: {
-    load(): Promise<Parsers>;
-    exclude?(): string[];
-    maxFileSizeBytes?(): number;
-  };
-  /** Brings the map up to date with the user's files, after a change has been applied to them. */
+  /** What differs from the branch on GitHub, which is what the agent has to go on about its own edits. */
+  changes: BranchChanges;
+  /** Brings the map up to date with the user's files, after the agent has edited them. */
   updateMap?: () => Promise<void>;
 }
 
@@ -122,11 +109,6 @@ export class AgentService {
   private starting = false;
   /** The session whose plan the map shows, and the step highlighted. */
   private shown: { sessionId: string; step: number | null; seq: number } | null = null;
-  /** The session whose change the map shows, if the user picked one. */
-  private shownChange: string | null = null;
-  private changeSeq = 0;
-  /** Parsed worktree files, so each edit only re-parses what changed. */
-  private readonly parseCache: ParseCache = new Map();
   private readonly background = new Set<Promise<void>>();
 
   constructor(private readonly options: AgentServiceOptions) {
@@ -134,17 +116,11 @@ export class AgentService {
     this.llmLog = new LlmStore(options.store.sql);
   }
 
-  /** On startup: closes sessions VS Code interrupted, deletes old ones and removes leftover worktrees. */
-  async init(): Promise<void> {
+  /** On startup: closes sessions VS Code interrupted and deletes old ones. */
+  init(): void {
     const { projectId } = this.options;
     this.sessions.stopInterrupted(projectId);
     this.sessions.deleteOldSessions(projectId);
-    try {
-      const worktrees = await this.worktrees();
-      await worktrees.cleanupLeftovers(new Set(this.sessions.openChangeIds(projectId)));
-    } catch (err) {
-      if (!(err instanceof NotARepositoryError || err instanceof NoCommitsError)) throw err;
-    }
   }
 
   dispose(): void {
@@ -163,7 +139,7 @@ export class AgentService {
     const defaultEffort = this.options.settings.effort();
     if (!(await this.options.llm())) return { problem: 'no_api_key', defaultEffort };
     try {
-      await this.worktrees();
+      await openRepository(this.options.root);
     } catch (err) {
       if (err instanceof NotARepositoryError) return { problem: 'no_repository', defaultEffort };
       if (err instanceof NoCommitsError) return { problem: 'no_commits', defaultEffort };
@@ -173,7 +149,7 @@ export class AgentService {
   }
 
   async setUpGit(): Promise<void> {
-    await Worktrees.initRepository(this.options.root);
+    await initRepository(this.options.root);
   }
 
   listSessions(): AgentSessionSummary[] {
@@ -186,7 +162,6 @@ export class AgentService {
     const s = this.sessions.session(sessionId);
     if (!s || s.projectId !== this.options.projectId) return null;
     const run = this.run?.sessionId === sessionId ? this.run : null;
-    const change = this.sessions.openChange(sessionId);
     return {
       id: s.id,
       title: s.title,
@@ -201,16 +176,6 @@ export class AgentService {
       items: this.transcript(sessionId),
       pending: run?.pending ?? null,
       queued: run ? [...run.queued] : [],
-      change:
-        change && change.files.length
-          ? {
-              id: change.id,
-              files: change.files,
-              linesAdded: change.linesAdded,
-              linesRemoved: change.linesRemoved,
-              mapSummary: change.mapDiff ? summarizeDiff(change.mapDiff) : null,
-            }
-          : null,
     };
   }
 
@@ -221,7 +186,7 @@ export class AgentService {
     this.starting = true;
     try {
       const llm = await this.requireLlm();
-      await this.worktrees(); // fails here if the folder isn't a git repository
+      await openRepository(this.options.root); // without git there's nothing to compare with or go back to
       const system = await buildSystemPrompt({
         root: this.options.root,
         projectName: this.options.projectName,
@@ -262,11 +227,7 @@ export class AgentService {
     try {
       const llm = await this.requireLlm();
       this.repair(sessionId);
-      const notes = [
-        this.sessions.discardedSinceLastMessage(sessionId) ? DISCARDED_NOTE : null,
-        this.reminderAfterCompaction(sessionId),
-      ].filter(Boolean);
-      this.sessions.addMessage(sessionId, userMessage(text, notes.join('\n') || null));
+      this.sessions.addMessage(sessionId, userMessage(text, this.reminderAfterCompaction(sessionId)));
       this.launch(sessionId, llm);
     } finally {
       this.starting = false;
@@ -389,194 +350,57 @@ export class AgentService {
     return plan?.approved ? note(planAsText(plan)) : null;
   }
 
-  // ---- changes ----
+  // ---- the map ----
 
-  async applyChange(changeId: string, allowConflicts: boolean): Promise<ApplyChangeResult> {
-    const { change, worktrees, info } = await this.openChangeById(changeId);
-    const result = await worktrees.apply(info, { allowConflicts });
-    if (result.status === 'applied') {
-      this.sessions.finishChange(change.id, 'applied', result.withConflicts);
-      if (this.shown?.sessionId === change.sessionId) this.hidePlan();
-      this.overlayChanged();
-      this.changed(change.sessionId);
-      await this.keepOnMap(change);
-    }
-    return { status: result.status, conflicts: result.conflicts.map((c) => c.path) };
-  }
-
-  async discardChange(changeId: string): Promise<void> {
-    const { change, worktrees } = await this.openChangeById(changeId);
-    await worktrees.discard(change.id);
-    this.sessions.finishChange(change.id, 'discarded');
-    if (this.shown?.sessionId === change.sessionId) this.hidePlan();
-    this.overlayChanged();
-    this.changed(change.sessionId);
-  }
-
-  /** The agent's descriptions and links move onto the map once it has caught up with the applied files. */
-  private async keepOnMap(change: ChangeRow): Promise<void> {
-    const diff = change.mapDiff;
-    if (!diff || !this.options.updateMap) return;
-    if (![...diff.added, ...diff.changed].some((b) => b.description) && !diff.arrowsAdded.some((a) => a.inferred)) return;
+  /** The agent has edited files: the map and the changes against GitHub catch up before it looks again. */
+  private async filesChanged(): Promise<void> {
     try {
-      await this.options.updateMap();
-      saveToMap(this.options.store, this.options.projectId, diff, now());
-      this.options.emit('map.updated', { changedNodeIds: [], removedNodeIds: [] });
+      await this.options.updateMap?.();
+      await this.options.changes.refresh();
     } catch (err) {
-      // The change is applied either way; the Describer can write these later.
-      console.warn("Codedra: could not add the agent's descriptions to the map", err);
+      // The edit itself worked; the map just doesn't move.
+      console.warn('Codedra: could not update the map after an edit', err);
     }
   }
 
-  /** The open change the map draws: the one the user asked to see, or else the latest. */
-  changeOverlay(): ChangeOverlay | null {
-    const change = (this.shownChange && this.sessions.openChange(this.shownChange)) || this.sessions.latestOpenChange(this.options.projectId);
-    if (!change?.mapDiff || !change.files.length) return null;
-    return { sessionId: change.sessionId, changeId: change.id, diff: change.mapDiff, focusSeq: this.changeSeq };
-  }
-
-  showChange(changeId: string): void {
-    const change = this.sessions.change(changeId);
-    if (!change || change.status !== 'open') throw new Error('That change has already been applied or discarded.');
-    this.requireSession(change.sessionId);
-    this.shownChange = change.sessionId;
-    this.changeSeq++;
-    this.overlayChanged();
-  }
-
-  private overlayChanged(): void {
-    this.options.emit('change.overlay', this.changeOverlay());
-  }
-
-  /** A changed file before and after: its text when the change started, and where the worktree's copy is. */
-  async changedFile(changeId: string, filePath: string): Promise<{ before: string; after: string | null }> {
-    const change = this.sessions.change(changeId);
-    if (!change || change.status !== 'open') throw new Error('That change has already been applied or discarded.');
-    this.requireSession(change.sessionId);
-    const file = change.files.find((f) => f.path === filePath);
-    if (!file) throw new Error(`The change doesn't touch ${filePath}.`);
-    const worktrees = await this.worktrees();
-    const info = await worktrees.info(change.id, change.baseCommit);
-    return {
-      before: file.status === 'added' ? '' : await worktrees.baseText(info, file.path),
-      after: file.status === 'deleted' ? null : path.join(info.path, file.path),
-    };
-  }
-
-  /** The worktree folder, for a terminal there. */
-  async changeFolder(changeId: string): Promise<string> {
-    const change = this.sessions.change(changeId);
-    if (!change || change.status !== 'open' || !existsSync(change.worktreePath)) throw new Error('That change has already been applied or discarded.');
-    this.requireSession(change.sessionId);
-    return (await (await this.worktrees()).info(change.id, change.baseCommit)).workspacePath;
-  }
-
-  private async openChangeById(changeId: string) {
-    const change = this.sessions.change(changeId);
-    if (!change || change.status !== 'open') throw new Error('That change has already been applied or discarded.');
-    this.requireSession(change.sessionId);
-    if (this.run?.sessionId === change.sessionId) throw new Error('Stop the agent first.');
-    const worktrees = await this.worktrees();
-    return { change, worktrees, info: await worktrees.info(change.id, change.baseCommit) };
-  }
-
-  /** The session's change, creating the worktree the first time something needs to write. */
-  private async ensureChange(sessionId: string): Promise<{ worktrees: Worktrees; info: WorktreeInfo }> {
-    const worktrees = await this.worktrees();
-    const open = this.sessions.openChange(sessionId);
-    if (open) {
-      if (existsSync(open.worktreePath)) return { worktrees, info: await worktrees.info(open.id, open.baseCommit) };
-      this.sessions.finishChange(open.id, 'failed'); // deleted from outside
-    }
-    const info = await worktrees.create(newChangeId());
-    this.sessions.addChange({ id: info.changeId, sessionId, baseCommit: info.baseCommit, worktreePath: info.path });
-    return { worktrees, info };
-  }
-
-  /** Where the file tools read: the worktree once there is one, the user's folder before that. */
-  private async readRoot(sessionId: string): Promise<string> {
-    const open = this.sessions.openChange(sessionId);
-    if (!open || !existsSync(open.worktreePath)) return this.options.root;
-    return (await (await this.worktrees()).info(open.id, open.baseCommit)).workspacePath;
-  }
-
-  private async refreshChange(sessionId: string): Promise<void> {
-    const open = this.sessions.openChange(sessionId);
-    if (!open) return;
-    const worktrees = await this.worktrees();
-    const summary = await worktrees.summarize(await worktrees.info(open.id, open.baseCommit));
-    this.sessions.setChangeSummary(
-      open.id,
-      summary.files.map((f) => ({ path: f.path, status: f.status, added: f.added, removed: f.removed })),
-      summary.linesAdded,
-      summary.linesRemoved,
-    );
-    await this.refreshMapDiff(sessionId);
-  }
-
-  /** Re-parses the worktree and saves what the change does to the map (spec §6a). */
-  private async refreshMapDiff(sessionId: string) {
-    const { parser, store, projectId } = this.options;
-    const open = this.sessions.openChange(sessionId);
-    if (!parser || !open || store.countNodes(projectId) === 0) return null;
-    try {
-      const info = await (await this.worktrees()).info(open.id, open.baseCommit);
-      const root = info.workspacePath;
-      const map = await parseWorktree({
-        root,
-        parsers: await parser.load(),
-        cache: this.parseCache,
-        exclude: parser.exclude?.(),
-        maxFileSizeBytes: parser.maxFileSizeBytes?.(),
-      });
-      const changed = new Map(open.files.map((f) => [path.relative(root, path.join(info.path, f.path)).split(path.sep).join('/'), f.path]));
-      const diff = await buildMapDiff({ store, projectId, root, map, changed, previous: open.mapDiff });
-      this.sessions.setMapDiff(open.id, diff);
-      this.shownChange = sessionId;
-      this.overlayChanged();
-      return { changeId: open.id, root, map, diff };
-    } catch (err) {
-      // The edit itself worked; the map preview just doesn't move.
-      console.warn('Codedra: could not work out what the change does to the map', err);
-      return null;
-    }
-  }
-
-  /** `map_add_link` and `map_set_description`: both write to the change's map diff, not to the map. */
-  private async writeToDiff(sessionId: string, name: string, input: Record<string, unknown>): Promise<ToolOutput> {
+  /** `map_add_link` and `map_set_description`. */
+  private async annotate(name: string, input: Record<string, unknown>): Promise<ToolOutput> {
     const fail = (content: string): ToolOutput => ({ content: `Error: ${content}`, isError: true });
-    if (!this.sessions.openChange(sessionId)?.files.length) return fail("you haven't changed anything yet.");
-    const parsed = await this.refreshMapDiff(sessionId);
-    if (!parsed) return fail("the change's map isn't available.");
-    const { changeId, diff } = parsed;
+    const { store, projectId, root, changes } = this.options;
+    const diff = changes.overlay()?.diff;
+    const map = changes.headMap();
+    if (!diff || !map) return fail("nothing on the map differs from the branch on GitHub.");
 
     if (name === 'map_set_description') {
-      const box: DiffBox | undefined = [...diff.added, ...diff.changed].find((b) => b.id === input.id);
-      if (!box) return fail('only a box your change adds or edits can be described. map_changes lists them with their IDs.');
+      const box = [...diff.added, ...diff.changed].find((b) => b.id === input.id);
+      if (!box) return fail('only a box that has been added or edited can be described. map_changes lists them with their IDs.');
       const description = String(input.description).trim();
       if (!description) return fail('the description is empty.');
-      describeBox(box, description, (input.inputs as DiffBox['inputs']) ?? null, (input.outputs as DiffBox['outputs']) ?? null);
-      this.sessions.setMapDiff(changeId, diff);
-      this.overlayChanged();
+      const json = (value: unknown) => (value ? JSON.stringify(value) : null);
+      store.sql.run(
+        `UPDATE nodes SET description = ?, inputs_desc_json = ?, outputs_desc_json = ?, description_body_hash = body_hash,
+           description_status = 'done', stale_reason = NULL, description_by = 'agent', updated_at = ?
+         WHERE project_id = ? AND id = ?`,
+        [description, json(input.inputs), json(input.outputs), now(), projectId, box.id],
+      );
+      this.options.emit('map.updated', { changedNodeIds: [box.id], removedNodeIds: [] });
       return { content: `Described ${box.name}.` };
     }
 
-    const end = (id: string): DiffEnd | null => {
-      const added = diff.added.find((b) => b.id === id);
-      if (added) return added;
-      const r = this.options.store.sql.get('SELECT symbol_key, name FROM nodes WHERE id = ? AND project_id = ?', [id, this.options.projectId]) as
+    const end = (id: string) => {
+      const r = store.sql.get('SELECT symbol_key, name FROM nodes WHERE id = ? AND project_id = ?', [id, projectId]) as
         | { symbol_key: string; name: string }
         | null;
-      return r && !diff.removed.some((b) => b.id === id) ? { id, key: r.symbol_key, name: r.name } : null;
+      return r ? ({ id, key: r.symbol_key, name: r.name } satisfies DiffEnd) : null;
     };
     const from = end(String(input.from_id));
     const to = end(String(input.to_id));
     if (!from || !to) return fail(`there is no box with the ID ${String(from ? input.to_id : input.from_id)}.`);
-    const link = await checkLink(parsed.root, parsed.map, from, to, String(input.file).replace(/\\/g, '/'), input.line as number, String(input.call_text));
+    const link = await checkLink(root, map, from, to, String(input.file).replace(/\\/g, '/'), input.line as number, String(input.call_text));
     if (typeof link === 'string') return fail(link);
-    if (!diff.arrowsAdded.some((a) => a.fromId === link.fromId && a.toId === link.toId)) diff.arrowsAdded.push(link);
-    this.sessions.setMapDiff(changeId, diff);
-    this.overlayChanged();
+    saveLink(store, projectId, link, now());
+    this.options.emit('map.updated', { changedNodeIds: [from.id], removedNodeIds: [] });
+    await changes.refresh();
     return { content: `Added an arrow from ${from.name} to ${to.name}.` };
   }
 
@@ -748,20 +572,19 @@ export class AgentService {
         return this.updateStep(sessionId, input);
       case 'map_add_link':
       case 'map_set_description':
-        return this.writeToDiff(sessionId, name, input);
+        return this.annotate(name, input);
       default:
-        return this.tool(sessionId, name, input);
+        return this.tool(name, input);
     }
   }
 
-  private async tool(sessionId: string, name: string, input: Record<string, unknown>): Promise<ToolOutput> {
-    const writes = !isReadOnlyTool(name);
-    const root = writes ? (await this.ensureChange(sessionId)).info.workspacePath : await this.readRoot(sessionId);
+  private async tool(name: string, input: Record<string, unknown>): Promise<ToolOutput> {
+    const { store, projectId, root, changes } = this.options;
     const output = await runTool(name, input, {
       files: new FileTools({ root, secrets: this.secrets() }),
-      map: new MapTools(this.options.store, this.options.projectId, () => this.sessions.openChange(sessionId)?.mapDiff ?? null),
+      map: new MapTools(store, projectId, () => changes.overlay()?.diff ?? null),
     });
-    if (writes && !output.isError) await this.refreshChange(sessionId);
+    if (!isReadOnlyTool(name) && !output.isError) await this.filesChanged();
     return output;
   }
 
@@ -791,12 +614,10 @@ export class AgentService {
       this.sessions.setPermission(toolCallId, remember ? 'allowed_always' : 'allowed_once');
     }
 
-    // In plan mode only reading commands get this far, so they don't need a worktree of their own.
-    const planning = this.sessions.session(run.sessionId)!.mode === 'plan';
-    const cwd = planning ? await this.readRoot(run.sessionId) : (await this.ensureChange(run.sessionId)).info.workspacePath;
     const timeout = typeof input.timeout_seconds === 'number' ? input.timeout_seconds : null;
-    const output = await runCommand(command, { cwd, timeoutSeconds: timeout, signal: run.abort.signal });
-    if (!planning) await this.refreshChange(run.sessionId); // commands can change files too
+    const output = await runCommand(command, { cwd: this.options.root, timeoutSeconds: timeout, signal: run.abort.signal });
+    // Commands can change files too. In plan mode only reading commands get this far.
+    if (this.sessions.session(run.sessionId)!.mode !== 'plan') await this.filesChanged();
     return run.abort.signal.aborted ? { ...output, status: 'cancelled' } : output;
   }
 
@@ -911,10 +732,6 @@ export class AgentService {
 
   private secrets(): SecretFiles {
     return new SecretFiles(this.options.settings.secretPatterns());
-  }
-
-  private worktrees(): Promise<Worktrees> {
-    return Worktrees.open(this.options.root, this.options.storageDir);
   }
 
   private async requireLlm(): Promise<AgentLlm> {

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The agent now edits your files directly, on the branch you have checked out. The separate worktree, Apply and Discard are gone: review, commit or undo with git.
+- The map shows how your files differ from your branch on GitHub, committed or not, whether you or the agent made the change.
+
 ## 0.2.0 (Preview)
 
 - Godot games written in GDScript: scripts, the calls between them, and the engine's callbacks, signal handlers and `@rpc` functions as entry points.

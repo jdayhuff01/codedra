@@ -1,9 +1,8 @@
-// Screen 10: the Agent (Phase 2 spec §8). The chat, the tools it runs, approval prompts, and the change it
-// has made with Apply and Discard. All state lives in the extension host; this view fetches it again
+// Screen 10: the Agent (Phase 2 spec §8). The chat, the tools it runs, approval prompts, and what now differs
+// from the branch on GitHub. All state lives in the extension host; this view fetches it again
 // whenever it hears that a session changed.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  AgentChangeView,
   AgentEffort,
   AgentItem,
   AgentPending,
@@ -11,6 +10,7 @@ import type {
   AgentSessionSummary,
   AgentSessionView,
   AgentState,
+  ChangeOverlay,
   PlanStepStatus,
 } from '../../../src/shared/protocol';
 import { onEvent, request } from '../rpc';
@@ -41,6 +41,7 @@ export function Agent() {
   const [newEffort, setNewEffort] = useState<AgentEffort | null>(null);
   const [planFirst, setPlanFirst] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [changes, setChanges] = useState<ChangeOverlay | null>(null);
   const current = useRef<string | null>(null);
   const fetches = useRef(0);
   const itemCount = useRef(0);
@@ -97,6 +98,12 @@ export function Agent() {
   );
 
   useEffect(() => {
+    const off = onEvent('change.overlay', setChanges);
+    request('change.getOverlay').then(setChanges, () => undefined);
+    return off;
+  }, []);
+
+  useEffect(() => {
     setSession(null);
     setLive(NOTHING);
     setError(null);
@@ -106,7 +113,7 @@ export function Agent() {
 
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
-  }, [session?.items.length, session?.pending?.kind, session?.change, live]);
+  }, [session?.items.length, session?.pending?.kind, changes?.files.length, live]);
 
   const act = (promise: Promise<unknown>) => {
     setError(null);
@@ -152,7 +159,7 @@ export function Agent() {
       </header>
 
       <div className="agent-chat">
-        {!sessionId && <p className="muted">Ask for a change. The agent works on a copy of your project, and nothing touches your files until you apply it.</p>}
+        {!sessionId && <p className="muted">Ask for a change. The agent edits your files on the current branch, and the map shows how they differ from GitHub.</p>}
         {session?.items.map((item, i) => <Item key={i} item={item} />)}
         {live.note && <p className="agent-note">{live.note}</p>}
         {live.text && <div className="agent-reply">{live.text}</div>}
@@ -166,7 +173,7 @@ export function Agent() {
         {session?.error && <p className="error">{session.error}</p>}
         {session?.plan && <Plan key={session.id} sessionId={session.id} plan={session.plan} waiting={session.pending?.kind === 'plan' || !working} act={act} />}
         {session?.pending && session.pending.kind !== 'plan' && <Pending session={session} pending={session.pending} act={act} />}
-        {session?.change && <Change key={session.change.id} change={session.change} working={working} act={act} />}
+        {changes && <Changes changes={changes} act={act} />}
         <div ref={end} />
       </div>
 
@@ -341,70 +348,33 @@ function Pending({ session, pending, act }: { session: AgentSessionView; pending
   );
 }
 
-function Change({ change, working, act }: { change: AgentChangeView; working: boolean; act: Act }) {
-  const [conflicts, setConflicts] = useState<string[] | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const apply = (allowConflicts: boolean) =>
-    act(
-      request('change.apply', { changeId: change.id, allowConflicts }).then((r) => setConflicts(r.status === 'conflicts' ? r.conflicts : null)),
-    );
+function Changes({ changes, act }: { changes: ChangeOverlay; act: Act }) {
+  const { files, base } = changes;
   return (
     <div className="agent-card">
       <strong>
-        {change.files.length} {change.files.length === 1 ? 'file' : 'files'} changed <span className="agent-added">+{change.linesAdded}</span>{' '}
-        <span className="agent-removed">−{change.linesRemoved}</span>
+        {files.length} {files.length === 1 ? 'file differs' : 'files differ'} from {base} <span className="agent-added">+{changes.linesAdded}</span>{' '}
+        <span className="agent-removed">−{changes.linesRemoved}</span>
       </strong>
       <ul className="agent-files">
-        {change.files.map((f) => (
+        {files.map((f) => (
           <li key={f.path}>
-            <button className="link" title="See what changed" onClick={() => act(request('change.openDiff', { changeId: change.id, path: f.path }))}>
+            <button className="link" title="See what changed" onClick={() => act(request('change.openDiff', { path: f.path }))}>
               {f.path}
             </button>
             {f.status !== 'modified' && <span className="muted"> ({f.status === 'added' ? 'new' : 'deleted'})</span>}
           </li>
         ))}
       </ul>
-      {change.mapSummary && <p className="muted">On the map: {change.mapSummary}</p>}
-      <div className="agent-buttons">
-        {change.mapSummary && (
-          <button className="secondary" onClick={() => act(request('change.showOnMap', { changeId: change.id }))}>
-            Show on map
-          </button>
-        )}
-        <button
-          className="secondary"
-          title="A terminal in the copy with the change in it, to run or test it before applying"
-          onClick={() => act(request('change.openTerminal', { changeId: change.id }))}
-        >
-          Open terminal
-        </button>
-      </div>
-      {conflicts ? (
+      {changes.mapSummary && (
         <>
-          <p>You changed these too, in the same places: {conflicts.join(', ')}</p>
+          <p className="muted">On the map: {changes.mapSummary}</p>
           <div className="agent-buttons">
-            <button onClick={() => apply(true)} disabled={working}>
-              Apply with conflict markers
-            </button>
-            <button className="secondary" onClick={() => setConflicts(null)}>
-              Cancel
+            <button className="secondary" onClick={() => act(request('change.showOnMap'))}>
+              Show on map
             </button>
           </div>
         </>
-      ) : (
-        <div className="agent-buttons">
-          <button onClick={() => apply(false)} disabled={working} title="Copies the change onto your files, uncommitted">
-            Apply
-          </button>
-          <button
-            className="secondary"
-            disabled={working}
-            onClick={() => (confirmDiscard ? act(request('change.discard', { changeId: change.id })) : setConfirmDiscard(true))}
-            onBlur={() => setConfirmDiscard(false)}
-          >
-            {confirmDiscard ? 'Click again to discard' : 'Discard'}
-          </button>
-        </div>
       )}
     </div>
   );
@@ -424,8 +394,8 @@ function Problem({ problem, error, act, refresh }: { problem: NonNullable<AgentS
       {(problem === 'no_repository' || problem === 'no_commits') && (
         <>
           <p>
-            {problem === 'no_repository' ? "This folder isn't a git repository." : 'This repository has no commits yet.'} The agent needs one, so it can
-            work on a copy and show you what changed.
+            {problem === 'no_repository' ? "This folder isn't a git repository." : 'This repository has no commits yet.'} The agent needs one, so you can
+            see what it changed and undo it.
           </p>
           <p className="muted">This commits every file that .gitignore doesn't leave out. Check that it covers secrets and dependency folders first.</p>
           <button

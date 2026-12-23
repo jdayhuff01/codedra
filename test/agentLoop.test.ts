@@ -1,5 +1,5 @@
 // The agent loop (Phase 2 spec §2, build step 3) end to end against a fake model that replays scripted
-// replies: a real database, a real git repository and worktree, real tools.
+// replies: a real database, a real git repository, real tools.
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -7,6 +7,8 @@ import * as path from 'node:path';
 import type { BetaMessage, MessageCreateParamsNonStreaming } from '@anthropic-ai/sdk/resources/beta/messages/messages';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AgentService } from '../src/host/agent/service';
+import { BranchChanges } from '../src/host/changes/branchChanges';
+import { loadParsers } from './helpers';
 import { AgentStore } from '../src/host/store/agentStore';
 import { Store, type ProjectRow } from '../src/host/store/store';
 import type { AgentEffort, AgentSessionView } from '../src/shared/protocol';
@@ -33,6 +35,7 @@ let root: string;
 let store: Store;
 let project: ProjectRow;
 let agent: AgentService;
+let changes: BranchChanges;
 let script: Step[];
 let requests: MessageCreateParamsNonStreaming[];
 let events: string[];
@@ -53,12 +56,20 @@ function message(reply: Reply, model: string): BetaMessage {
 }
 
 function createAgent(maxTurns?: number): AgentService {
+  changes = new BranchChanges({
+    store,
+    projectId: project.id,
+    root,
+    storageDir: path.join(scratch, 'storage'),
+    emit: (type) => events.push(type),
+    parser: { load: loadParsers },
+  });
   return new AgentService({
     store,
     projectId: project.id,
     projectName: 'app',
     root,
-    storageDir: path.join(scratch, 'storage'),
+    changes,
     llm: async () => ({
       model: 'claude-sonnet-5-5',
       // The title call.
@@ -101,12 +112,7 @@ beforeEach(() => {
 afterEach(async () => {
   agent.dispose();
   await agent.whenIdle();
-  // Discard open changes before deleting the scratch folder.
-  const sessions = new AgentStore(store.sql);
-  for (const s of agent.listSessions()) {
-    const change = sessions.openChange(s.id);
-    if (change) await agent.discardChange(change.id);
-  }
+  await changes.dispose();
   store.close();
   fs.rmSync(scratch, { recursive: true, force: true });
 });
@@ -140,28 +146,20 @@ function results(n: number): { content: string; is_error?: boolean }[] {
 const edit = () => call('edit_file', { path: 'greet.js', old_text: "'hello'", new_text: "'hi'" });
 
 describe('a turn', () => {
-  it('reads, edits in a worktree, and leaves the user’s files alone until Apply', async () => {
+  it('reads, then edits the user’s files on their branch', async () => {
     script = [use(call('read_file', { path: 'greet.js' })), use(edit()), say('Changed it.')];
     const id = await run();
 
     expect(view(id).status).toBe('idle');
-    expect(userFile()).toContain("'hello'");
-    expect(view(id).change).toMatchObject({ files: [{ path: 'greet.js', status: 'modified', added: 1, removed: 1 }] });
+    expect(userFile()).toContain("'hi'");
+    expect(git(root, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(git(root, 'log', '--oneline').split('\n')).toHaveLength(1); // nothing committed
+    expect(git(root, 'diff', '--cached', '--name-only')).toBe(''); // or staged
+    expect(changes.overlay()!.files).toEqual([{ path: 'greet.js', status: 'modified', added: 1, removed: 1 }]);
     expect(results(1)[0].content).toContain("const greeting = 'hello';");
     expect(view(id).items.map((i) => i.kind)).toEqual(['user', 'tool', 'tool', 'assistant']);
     expect(events).toContain('agent.delta');
-
-    const applied = await agent.applyChange(view(id).change!.id, false);
-    expect(applied.status).toBe('applied');
-    expect(userFile()).toContain("'hi'");
-    expect(view(id).change).toBeNull();
-  });
-
-  it('makes no worktree for a question', async () => {
-    script = [use(call('grep', { pattern: 'greeting' })), say('It is in greet.js.')];
-    const id = await run('Where is the greeting?');
-    expect(view(id).change).toBeNull();
-    expect(git(root, 'worktree', 'list').split('\n')).toHaveLength(1);
+    expect(events).toContain('change.overlay');
   });
 
   it('only ever adds to the conversation, with the same system prompt and tools', async () => {
@@ -217,27 +215,18 @@ describe('a turn', () => {
     expect(view(id).queued).toEqual([]);
   });
 
-  it('tells the model when its change was discarded', async () => {
-    script = [use(edit()), say('Done.'), say('Understood.')];
-    const id = await run();
-    await agent.discardChange(view(id).change!.id);
-    await agent.send(id, 'Try again');
-    await agent.whenIdle();
-    expect(JSON.stringify(requests[2].messages.at(-1))).toContain('discarded your change');
-    expect(view(id).items.filter((i) => i.kind === 'user').map((i) => i.text)).toEqual(['Change the greeting', 'Try again']);
-  });
 });
 
 describe('tool calls', () => {
   it('returns bad input to the model as an error instead of running it', async () => {
     script = [use(call('write_file', { path: 'new.js' }), call('made_up', {}), call('read_file', { path: 'greet.js', start_line: 'one' })), say('Sorry.')];
-    const id = await run();
+    await run();
     expect(results(1).map((r) => [r.is_error, r.content])).toEqual([
       [true, 'Error: "content" is required.'],
       [true, 'Error: There is no tool called made_up.'],
       [true, 'Error: "start_line" must be a whole number.'],
     ]);
-    expect(view(id).change).toBeNull();
+    expect(userFile()).toContain("'hello'");
   });
 
   it.each([
@@ -248,7 +237,7 @@ describe('tool calls', () => {
     const id = await run();
     expect(view(id).status).toBe('failed');
     expect(view(id).error).toMatch(error);
-    expect(view(id).change).toBeNull();
+    expect(userFile()).toContain("'hello'");
 
     // The session still works afterwards.
     script = [say('Trying again.')];
@@ -268,7 +257,7 @@ describe('commands', () => {
     expect(results(1)[0].content).toMatch(/^Exit code 0/);
   });
 
-  it('waits for permission, and runs in the worktree', async () => {
+  it('waits for permission, and runs in the user’s folder', async () => {
     script = [use(call('run_command', { command: node })), say('Ran it.')];
     const id = await agent.start('Run it', 'medium');
     const pending = await waitForPending(id);
@@ -276,7 +265,7 @@ describe('commands', () => {
     expect(view(id).status).toBe('waiting_user');
     agent.answerPermission((pending as { toolCallId: string }).toolCallId, 'once');
     await agent.whenIdle();
-    expect(results(1)[0].content).toContain('worktrees');
+    expect(results(1)[0].content).toContain(root);
   });
 
   it('tells the model when a command is denied', async () => {
@@ -303,13 +292,13 @@ describe('commands', () => {
     expect(results(3)[0].content).toContain('hello');
   });
 
-  it('counts a command’s file changes as part of the change', async () => {
+  it('shows a command’s file changes too', async () => {
     script = [use(call('run_command', { command: `node -e "require('fs').writeFileSync('made.txt','x')"` })), say('Made.')];
     const id = await agent.start('Make a file', 'medium');
     const pending = await waitForPending(id);
     agent.answerPermission((pending as { toolCallId: string }).toolCallId, 'once');
     await agent.whenIdle();
-    expect(view(id).change?.files.map((f) => f.path)).toEqual(['made.txt']);
+    expect(changes.overlay()!.files.map((f) => f.path)).toEqual(['made.txt']);
   });
 });
 
@@ -403,16 +392,13 @@ describe('records', () => {
     expect(view(id).title).toBe('Greeting change');
   });
 
-  it('deletes old sessions but keeps their usage, and never one with an open change', async () => {
+  it('deletes old sessions but keeps their usage', async () => {
     script = [say('Hi.')];
     const old = await run('A question');
-    script = [use(edit()), say('Done.')];
-    const withChange = await run('An edit');
 
     const later = new Date(Date.now() + 31 * 86_400_000);
     expect(new AgentStore(store.sql).deleteOldSessions(project.id, later)).toBe(1);
     expect(agent.getSession(old)).toBeNull();
-    expect(agent.getSession(withChange)).not.toBeNull();
     const kept = store.sql.get('SELECT COUNT(*) AS n FROM llm_calls WHERE session_id IS NULL') as { n: number };
     expect(kept.n).toBe(2);
   });
@@ -440,17 +426,16 @@ describe('plan mode', () => {
     expect(view(id).mode).toBe('plan');
     expect(tools(id).map((t) => t.status)).toEqual(['blocked_plan_mode', 'blocked_plan_mode']);
     expect(results(1)[0].content).toMatch(/^Plan mode/);
-    expect(view(id).change).toBeNull();
+    expect(userFile()).toContain("'hello'");
     expect(JSON.stringify(requests[0].messages[0])).toContain("You're in plan mode");
     expect(view(id).items[0]).toEqual({ kind: 'user', text: 'Change the greeting' });
   });
 
-  it('allows reading commands without making a worktree', async () => {
+  it('allows reading commands', async () => {
     script = [use(call('run_command', { command: 'git status' })), say('Clean.')];
     const id = await agent.start('Look', 'medium', true);
     await agent.whenIdle();
     expect(tools(id)[0].status).toBe('ok');
-    expect(git(root, 'worktree', 'list').split('\n')).toHaveLength(1);
   });
 
   it('waits for approval, then builds and ticks off steps', async () => {
@@ -468,11 +453,7 @@ describe('plan mode', () => {
     await agent.whenIdle();
     expect(results(1)[0].content).toContain('approved the plan');
     expect(view(id)).toMatchObject({ mode: 'build', status: 'idle', plan: { approved: true, steps: [{ status: 'done' }] } });
-    expect(view(id).change?.files).toHaveLength(1);
-
-    // Applying the change takes the plan off the map.
-    await agent.applyChange(view(id).change!.id, false);
-    expect(agent.planOverlay()).toBeNull();
+    expect(userFile()).toContain("'hi'");
   });
 
   it('takes a reply as a comment on the plan and stays in plan mode', async () => {

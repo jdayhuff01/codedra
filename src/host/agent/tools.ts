@@ -83,7 +83,7 @@ const DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'map_changes',
-    description: 'What your edits have done to the map so far: boxes added, changed and removed, and arrows added and removed, with their IDs. Use it to check that the change reaches what you meant it to.',
+    description: "How the map differs from the user's branch on GitHub, from your edits and theirs: boxes added, changed and removed, and arrows added and removed, with their IDs. Use it to check that your change reaches what you meant it to.",
     properties: {},
     required: [],
     readOnly: true,
@@ -103,9 +103,9 @@ const DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'map_set_description',
-    description: 'Describe a box your change adds or edits, for the map. Do this once its code is finished: if the code changes again, the description is dropped. IDs come from map_changes.',
+    description: 'Describe a box you added or edited, for the map. Do this once its code is finished: if the code changes again, the description is dropped. IDs come from map_changes.',
     properties: {
-      id: text('A box your change adds or edits.'),
+      id: text('A box you added or edited.'),
       description: text('What it does and why, in one to three plain sentences.'),
       inputs: list('What it takes in.', object('One input.', { name: text('Its name.'), meaning: text('What it is, in a few words.') }, ['name', 'meaning'])),
       outputs: list('What it gives back or writes.', object('One output.', { name: text('Its name.'), meaning: text('What it is, in a few words.') }, ['name', 'meaning'])),

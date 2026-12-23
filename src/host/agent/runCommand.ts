@@ -1,4 +1,4 @@
-// `run_command` (Phase 2 spec §3b): runs a shell command in the worktree. This only runs it; whether it may
+// `run_command` (Phase 2 spec §3b): runs a shell command in the user's folder. This only runs it; whether it may
 // run is decided first by commandPolicy and the user.
 import { spawn, type ChildProcess } from 'node:child_process';
 import type { ToolOutput } from './fileTools';

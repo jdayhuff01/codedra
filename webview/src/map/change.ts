@@ -1,12 +1,13 @@
-// The agent's open change drawn on the map (Phase 2 spec §6b): new boxes and arrows are added to the view
-// before layout, and boxes and arrows are marked as added, changed, removed or reached by the change.
+// What differs from the branch on GitHub, drawn on the map (Phase 2 spec §6b): removed boxes and arrows are added
+// to the view before layout, and boxes and arrows are marked as added, changed, removed or reached by a change.
 import type { DiffBox, MapDiff, MapEdge, MapGraph, MapNode } from '../../../src/shared/protocol';
 
 export type ChangeMark = 'added' | 'changed' | 'removed' | 'impact';
 
 /**
- * The view's boxes and arrows with the change's new ones. Everything shows all of it; a group's view and
- * the Screens view show their own new boxes; any view shows what a new arrow connects to something on it.
+ * The view's boxes and arrows with the changes' ones. Everything shows all of it; a group's view and the
+ * Screens view show their own new and removed boxes; any view shows what a changed arrow connects to
+ * something on it.
  */
 export function withChange(
   graph: MapGraph,
@@ -15,16 +16,19 @@ export function withChange(
   view: { kind: string; id?: string },
 ): { nodes: MapNode[]; edges: MapEdge[] } {
   const nodes = new Map(visible.nodes.map((n) => [n.id, n]));
-  // Everything also shows boxes the change touches that are hidden because no route reaches them.
+  const arrows = [...diff.arrowsAdded, ...diff.arrowsRemoved];
+  // Everything also shows boxes the changes touch that are hidden because no route reaches them.
   if (view.kind === 'all') {
-    const touched = new Set([
-      ...diff.changed.map((b) => b.id),
-      ...diff.removed.map((b) => b.id),
-      ...diff.arrowsAdded.flatMap((a) => [a.fromId, a.toId]),
-    ]);
+    const touched = new Set([...diff.changed.map((b) => b.id), ...arrows.flatMap((a) => [a.fromId, a.toId])]);
     for (const n of graph.nodes) if (touched.has(n.id)) nodes.set(n.id, n);
   }
-  const fresh = new Map(diff.added.flatMap((b) => (b.node ? [[b.id, b.node] as const] : [])));
+  // New boxes are on the map already; removed ones usually aren't.
+  const real = new Map(graph.nodes.map((n) => [n.id, n]));
+  const fresh = new Map<string, MapNode>();
+  for (const b of [...diff.added, ...diff.removed]) {
+    const node = real.get(b.id) ?? b.node;
+    if (node) fresh.set(b.id, node);
+  }
   for (const [id, node] of fresh) {
     const own =
       view.kind === 'all' ||
@@ -34,7 +38,7 @@ export function withChange(
   }
   for (let grew = true; grew; ) {
     grew = false;
-    for (const a of diff.arrowsAdded) {
+    for (const a of arrows) {
       for (const [end, other] of [
         [a.fromId, a.toId],
         [a.toId, a.fromId],
@@ -52,10 +56,14 @@ export function withChange(
   // Arrows hidden along with a box that is now shown.
   for (const e of graph.edges) {
     const pair = `${e.from}>${e.to}`;
-    if (view.kind === 'all' && !drawn.has(pair) && nodes.has(e.from) && nodes.has(e.to)) edges.push(e);
+    if (view.kind === 'all' && !drawn.has(pair) && nodes.has(e.from) && nodes.has(e.to)) {
+      drawn.add(pair);
+      edges.push(e);
+    }
   }
-  for (const a of diff.arrowsAdded) {
+  for (const a of arrows) {
     if (!nodes.has(a.fromId) || !nodes.has(a.toId) || drawn.has(`${a.fromId}>${a.toId}`)) continue;
+    drawn.add(`${a.fromId}>${a.toId}`);
     edges.push({
       id: a.id,
       from: a.fromId,
@@ -89,9 +97,9 @@ function reaches(edges: readonly MapEdge[], from: string, to: string): boolean {
   return false;
 }
 
-/** Changes when the change adds or loses boxes or arrows, so the map needs laying out again. */
+/** Changes when boxes or arrows come or go, so the map needs laying out again. */
 export function changeShape(diff: MapDiff): string {
-  return [...diff.added.map((b) => b.id), ...diff.arrowsAdded.map((a) => `${a.fromId}>${a.toId}`)].sort().join('|');
+  return [...[...diff.added, ...diff.removed].map((b) => b.id), ...[...diff.arrowsAdded, ...diff.arrowsRemoved].map((a) => `${a.fromId}>${a.toId}`)].sort().join('|');
 }
 
 /** How each box on the map is touched by the change. */

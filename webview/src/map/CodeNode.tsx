@@ -20,7 +20,7 @@ export type CodeNodeData = {
   hint?: string | null;
   /** The agent's plan steps that touch this box. */
   planSteps?: number[];
-  /** What the agent's open change does to this box. */
+  /** How this box differs from the branch on GitHub. */
   change?: ChangeMark;
 };
 
@@ -30,14 +30,14 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   const { node, emphasis, group, context, expanded } = data;
   const size = nodeSize(node);
   const badges: { text: string; title: string; cls: string }[] = [];
-  if (data.change === 'added') badges.push({ text: 'new', title: "The agent's change adds this. Click to see the code.", cls: 'change-added' });
-  if (data.change === 'changed') badges.push({ text: 'edited', title: "The agent's change edits this. Click to see what changed.", cls: 'change-changed' });
-  if (data.change === 'removed') badges.push({ text: 'removed', title: "The agent's change removes this.", cls: 'change-removed' });
+  if (data.change === 'added') badges.push({ text: 'new', title: 'Not on GitHub yet. Click to see the code.', cls: 'change-added' });
+  if (data.change === 'changed') badges.push({ text: 'edited', title: 'Differs from GitHub. Click to see what changed.', cls: 'change-changed' });
+  if (data.change === 'removed') badges.push({ text: 'removed', title: 'Removed: still on GitHub.', cls: 'change-removed' });
   /** Tables and databases read from the models are described by the AI; other database boxes aren't. */
   const fromSchema = Boolean(node.table || node.database);
   if (node.sccId) badges.push({ text: '⟲', title: 'Part of a cycle: functions that call each other', cls: 'cycle' });
-  if (data.change === 'added') {
-    // It isn't on the map yet, so there's nothing to describe or update.
+  if (data.change === 'removed' || (data.change === 'added' && node.descriptionStatus !== 'done')) {
+    // Already badged, and there may be nothing to describe or update.
   } else if (node.descriptionStatus === 'stale') badges.push({ text: 'stale', title: 'Changed since it was described. Click Update to describe it again.', cls: 'stale' });
   else if (node.descriptionStatus !== 'done' && ((node.kind !== 'db' && node.kind !== 'external') || fromSchema)) {
     badges.push({ text: 'new', title: 'Not described yet. Click Update to describe it.', cls: 'stale' });

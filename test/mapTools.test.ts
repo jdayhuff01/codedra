@@ -144,9 +144,9 @@ describe('map_impact', () => {
 describe('map_changes', () => {
   it('says so before any edit', () => {
     diff = null;
-    expect(tools.changes().content).toBe('No changes to the map yet.');
+    expect(tools.changes().content).toBe('Nothing on the map differs from the branch on GitHub.');
     diff = { added: [], changed: [], removed: [], arrowsAdded: [], arrowsRemoved: [], impact: [] };
-    expect(tools.changes().content).toBe('No changes to the map yet.');
+    expect(tools.changes().content).toBe('Nothing on the map differs from the branch on GitHub.');
   });
 
   it('lists boxes and arrows added, changed and removed', () => {
@@ -162,7 +162,7 @@ describe('map_changes', () => {
       impact: [],
     } as unknown as MapDiff;
     const r = tools.changes().content;
-    expect(r).toContain('Boxes added:\n  - refundOrder (function, src/services/orderService.ts, id change:r) — Refunds an order.');
+    expect(r).toContain('Boxes added:\n  - refundOrder (function, src/services/orderService.ts, id change:r)');
     expect(r).toContain('Boxes changed:\n  - createOrder');
     expect(r).toContain('Boxes removed:\n  - oldHelper (function');
     expect(r).toContain('POST /api/orders/:id/refund → refundOrder — `refundOrder(id)`');

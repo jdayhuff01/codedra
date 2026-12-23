@@ -1,4 +1,4 @@
-// A small wrapper around the git command line, for the agent's worktrees (Phase 2 spec §1).
+// A small wrapper around the git command line, for the agent and the branch changes.
 // Every call is `git <args>` with no shell, so paths and refs are never parsed by a shell.
 import { spawn } from 'node:child_process';
 
@@ -28,19 +28,11 @@ export class GitError extends Error {
   }
 }
 
-/** Identity for commits the extension makes itself, so they work even where the user has none set up. */
-export const CODEDRA_IDENTITY = {
-  GIT_AUTHOR_NAME: 'Codedra',
-  GIT_AUTHOR_EMAIL: 'codedra@localhost',
-  GIT_COMMITTER_NAME: 'Codedra',
-  GIT_COMMITTER_EMAIL: 'codedra@localhost',
-};
-
 export function runGit(args: readonly string[], options: GitOptions): Promise<GitResult> {
   return new Promise((resolve, reject) => {
     const child = spawn('git', [...args], {
       cwd: options.cwd,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...options.env },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', ...options.env },
       windowsHide: true,
     });
     const out: Buffer[] = [];

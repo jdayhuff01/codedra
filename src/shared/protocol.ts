@@ -556,13 +556,10 @@ export interface RequestMap {
   /** Opens the Setup screen (to add an API key). */
   'agent.openSetup': { payload: void; result: void };
   /** Copies the change onto the user's files. With conflicts and `allowConflicts` false, nothing is written. */
-  'change.apply': { payload: { changeId: string; allowConflicts: boolean }; result: ApplyChangeResult };
-  'change.discard': { payload: { changeId: string }; result: void };
   'change.getOverlay': { payload: void; result: ChangeOverlay | null };
-  'change.showOnMap': { payload: { changeId: string }; result: void };
+  'change.showOnMap': { payload: void; result: void };
   /** `path`: a changed file, as the change lists it. */
-  'change.openDiff': { payload: { changeId: string; path: string }; result: void };
-  'change.openTerminal': { payload: { changeId: string }; result: void };
+  'change.openDiff': { payload: { path: string }; result: void };
 }
 
 export type RequestType = keyof RequestMap;
@@ -690,33 +687,19 @@ export interface ChangedFileInfo {
   removed: number;
 }
 
-export interface AgentChangeView {
-  id: string;
-  files: ChangedFileInfo[];
-  linesAdded: number;
-  linesRemoved: number;
-  /** What the change does to the map, in words ("2 functions changed, 1 new route"). Null if nothing on it. */
-  mapSummary: string | null;
-}
-
-/** A box the open change adds, changes or removes (Phase 2 spec §6a). */
+/** A box that differs from the branch on GitHub (Phase 2 spec §6a). */
 export interface DiffBox {
-  /** The box's ID on the map. A new box's starts with "change:". */
+  /** The box's ID on the map. "change:" or "removed:" marks one the map doesn't have. */
   id: string;
-  /** The parser's key for it, used to find it again after Apply. */
+  /** The parser's key for it. */
   key: string;
   name: string;
   kind: NodeKind;
   filePath: string | null;
   groupId: string | null;
-  /** The changed file it's in, as the change lists it, for opening its diff. */
+  /** The changed file it's in, for opening its diff. */
   diffPath: string | null;
-  bodyHash: string | null;
-  /** Written by the agent with map_set_description. */
-  description: string | null;
-  inputs?: { name: string; meaning: string }[] | null;
-  outputs?: { name: string; meaning: string }[] | null;
-  /** New boxes only: enough to draw them. */
+  /** Removed boxes only: enough to draw them. */
   node?: MapNode;
 }
 
@@ -736,7 +719,7 @@ export interface DiffArrow {
   inferred?: boolean;
 }
 
-/** What the open change does to the map. Nothing in it is written to the map until Apply. */
+/** How the map of the user's files differs from the map of their branch on GitHub. */
 export interface MapDiff {
   added: DiffBox[];
   changed: DiffBox[];
@@ -747,10 +730,16 @@ export interface MapDiff {
   impact: string[];
 }
 
-/** The open change, as the map draws it (spec §6b). */
+/** Everything that differs from the branch on GitHub, committed or not. */
 export interface ChangeOverlay {
-  sessionId: string;
-  changeId: string;
+  /** What it's compared with, such as `origin/main`. */
+  base: string;
+  /** Paths are relative to the open folder. */
+  files: ChangedFileInfo[];
+  linesAdded: number;
+  linesRemoved: number;
+  /** What it does to the map, in words ("2 functions changed, 1 new route"). Null if nothing on it. */
+  mapSummary: string | null;
   diff: MapDiff;
   /** Goes up each time the user asks to see it. */
   focusSeq: number;
@@ -773,14 +762,6 @@ export interface AgentSessionView {
   pending: AgentPending | null;
   /** Messages sent while it was working, not yet read. */
   queued: string[];
-  /** The open change, if it has edited anything that isn't applied or discarded yet. */
-  change: AgentChangeView | null;
-}
-
-export interface ApplyChangeResult {
-  status: 'applied' | 'conflicts';
-  /** Files the user and the agent both changed. */
-  conflicts: string[];
 }
 
 export interface HandoffPreview {

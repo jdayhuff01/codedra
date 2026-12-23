@@ -150,7 +150,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const shownPlan = useRef<string | null>(null);
   /** Which view `laid` was made for. */
   const laidFor = useRef('');
-  /** The agent's open change, drawn on top of the map unless the Change box is unticked. */
+  /** What differs from the branch on GitHub, drawn on top of the map unless its box is unticked. */
   const [change, setChange] = useState<ChangeOverlay | null>(null);
   const [showChange, setShowChange] = useState(true);
   const diff = showChange ? change?.diff ?? null : null;
@@ -444,7 +444,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     });
   }, [laid, lit, selected, groupFlow, expanded, grow]);
 
-  // The change on top: boxes marked added, edited, removed or reached by it; counts on groups.
+  // The changes on top: boxes marked added, edited, removed or reached by it; counts on groups.
   const changedNodes = useMemo<Node[]>(() => {
     if (!diff) return viewNodes;
     const marks = changeMarks(diff);
@@ -651,9 +651,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         </select>
         <Search />
         {change && (
-          <label className="map-check" title="Show what the agent's change adds, edits and removes. Click a marked box to see its code.">
+          <label className="map-check" title={`Show what differs from ${change.base}: added, edited and removed, committed or not. Click a marked box to see its diff.`}>
             <input type="checkbox" checked={showChange} onChange={(e) => setShowChange(e.target.checked)} />
-            Change ({change.diff.added.length + change.diff.changed.length + change.diff.removed.length})
+            Changes vs {change.base} ({change.diff.added.length + change.diff.changed.length + change.diff.removed.length})
           </label>
         )}
         {plan && (
@@ -746,11 +746,11 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             // A box the plan will create has nothing to open yet.
             if (n.type === 'planned') return;
             setPlanStep(null);
-            // A box the change touches opens its diff.
+            // A box with changes opens its diff.
             const file = diff && diffPathOf(diff, n.id);
-            if (file && change && expanded !== n.id) void request('change.openDiff', { changeId: change.changeId, path: file });
-            // A new box isn't on the map yet: it only expands, to show its description.
-            if (n.id.startsWith('change:')) {
+            if (file && change && expanded !== n.id) void request('change.openDiff', { path: file });
+            // A removed box, or one the map hasn't caught up with, only expands.
+            if (n.id.startsWith('removed:') || n.id.startsWith('change:')) {
               setExpanded(n.id);
               return;
             }

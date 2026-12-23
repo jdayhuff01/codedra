@@ -1,6 +1,7 @@
 // Webview -> extension host request handlers (spec §3b).
 import type { DescriptionsState, HandoffSent, ProjectStatus, RequestEnvelope, RequestMap, RequestPayload, RequestType } from '../shared/protocol';
 import type { AgentService } from './agent/service';
+import type { BranchChanges } from './changes/branchChanges';
 import { buildHandoff } from './handoff';
 import { testConnection } from './llm/anthropic';
 import type { IncrementalUpdater } from './scan/incremental';
@@ -18,14 +19,13 @@ export interface WorkspaceServices {
   scans: ScanService;
   updater: IncrementalUpdater;
   agent: AgentService;
+  changes: BranchChanges;
 }
 
 /** Things only the extension (VS Code UI) can do. */
 export interface UiActions {
-  /** VS Code's diff editor: a file's earlier text beside the worktree's copy (null when the change deletes it). */
-  openDiff(path: string, before: string, afterFile: string | null): Promise<void>;
-  /** A terminal in the change's worktree, so the user can run it before applying. */
-  openTerminal(folder: string): Promise<void>;
+  /** VS Code's diff editor: a file as it is on GitHub beside the user's copy (null when it was deleted). */
+  openDiff(path: string, base: string, before: string, afterFile: string | null): Promise<void>;
   openInEditor(nodeId: string): Promise<void>;
   setSelection(nodeId: string | null): void;
   getSelection(): string | null;
@@ -168,18 +168,15 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     'agent.setEffort': (payload) => requireWorkspace().agent.setEffort(payload.sessionId, payload.effort),
     'agent.setUpGit': () => requireWorkspace().agent.setUpGit(),
     'agent.openSetup': () => ui.openSetup(),
-    'change.apply': (payload) => requireWorkspace().agent.applyChange(payload.changeId, payload.allowConflicts),
-    'change.discard': (payload) => requireWorkspace().agent.discardChange(payload.changeId),
-    'change.getOverlay': () => workspace()?.agent.changeOverlay() ?? null,
-    'change.showOnMap': (payload) => {
-      requireWorkspace().agent.showChange(payload.changeId);
+    'change.getOverlay': () => workspace()?.changes.overlay() ?? null,
+    'change.showOnMap': () => {
+      requireWorkspace().changes.show();
       ui.revealMap();
     },
     'change.openDiff': async (payload) => {
-      const file = await requireWorkspace().agent.changedFile(payload.changeId, payload.path);
-      await ui.openDiff(payload.path, file.before, file.after);
+      const file = await requireWorkspace().changes.file(payload.path);
+      await ui.openDiff(payload.path, file.base, file.before, file.after);
     },
-    'change.openTerminal': async (payload) => ui.openTerminal(await requireWorkspace().agent.changeFolder(payload.changeId)),
   };
 
   return async (request: RequestEnvelope): Promise<unknown> => {

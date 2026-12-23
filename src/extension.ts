@@ -7,6 +7,8 @@ import * as vscode from 'vscode';
 import type { DescriptionsState, EventMap, EventType, ScanStage, Screen } from './shared/protocol';
 import { AgentService } from './host/agent/service';
 import { AgentViewProvider } from './host/agentView';
+import { BranchChanges } from './host/changes/branchChanges';
+import { openRepository } from './host/changes/repository';
 import { agentPrompt, buildHandoff, saveHandoff } from './host/handoff';
 import { InspectorViewProvider } from './host/inspectorView';
 import { CodedraPanel, type ShowOptions } from './host/panel';
@@ -116,6 +118,7 @@ export function activate(context: vscode.ExtensionContext): void {
   /** Scan events go to every webview, and refresh the routes list and status bar when a scan ends. */
   function emit<T extends EventType>(type: T, payload: EventMap[T]): void {
     broadcast(type, payload);
+    if (type === 'map.updated' || type === 'scan.completed') workspace?.changes.notify();
     if (type === 'map.updated') {
       routesTree.refresh();
       refreshStatus();
@@ -182,7 +185,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const show = (screen: Screen, options?: ShowOptions) => CodedraPanel.show(context.extensionUri, router, screen, options);
 
-  // The "before" side of a change's diffs: text from git, which has no file of its own.
+  // The "before" side of the changes' diffs: text from git, which has no file of its own.
   const beforeTexts = new Map<string, string>();
   const beforeChanged = new vscode.EventEmitter<vscode.Uri>();
   const beforeUri = (file: string, side: 'before' | 'deleted', text: string) => {
@@ -200,27 +203,14 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   const ui: UiActions = {
-    openDiff: async (file, before, afterFile) => {
+    openDiff: async (file, base, before, afterFile) => {
       const left = beforeUri(file, 'before', before);
       const right = afterFile ? vscode.Uri.file(afterFile) : beforeUri(file, 'deleted', '');
       // Beside, so the map stays on screen.
-      await vscode.commands.executeCommand('vscode.diff', left, right, `${path.basename(file)} (Codedra's change)`, {
+      await vscode.commands.executeCommand('vscode.diff', left, right, `${path.basename(file)} (${base} ↔ yours)`, {
         viewColumn: vscode.ViewColumn.Beside,
         preview: true,
       });
-    },
-    openTerminal: async (folder) => {
-      if (!context.globalState.get<boolean>(TERMINAL_WARNING_KEY)) {
-        const open = 'Open terminal';
-        const choice = await vscode.window.showWarningMessage(
-          'This terminal runs in a copy of your project that has the change in it. The copy shares your .env files and installed packages, so the app uses the same database and settings as your own copy.',
-          { modal: true },
-          open,
-        );
-        if (choice !== open) return;
-        await context.globalState.update(TERMINAL_WARNING_KEY, true);
-      }
-      vscode.window.createTerminal({ name: "Codedra's change", cwd: folder }).show();
     },
     openInEditor: (nodeId) => openInEditor(requireWs(), nodeId),
     setSelection: (nodeId) => {
@@ -356,8 +346,9 @@ export function activate(context: vscode.ExtensionContext): void {
     const onSource = (uri: vscode.Uri) => {
       if (IGNORED_PATH.test(uri.fsPath.split(path.sep).join('/'))) return;
       existingWs()?.updater.notify();
+      existingWs()?.changes.notify();
     };
-    const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py,prisma}'));
+    const sources = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, '**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,py,prisma,gd}'));
     // Editing the app brief needs no watcher: the next description run reads it, and descriptions
     // already written are kept.
     // Editing .codedra/.codedraignore drops newly ignored files from the map and adds back the rest.
@@ -372,6 +363,20 @@ export function activate(context: vscode.ExtensionContext): void {
       ignoreFile.onDidChange(onIgnore),
       ignoreFile.onDidCreate(onIgnore),
       ignoreFile.onDidDelete(onIgnore),
+      // Other files, and coming back from a terminal, can change what differs from GitHub.
+      vscode.workspace.onDidSaveTextDocument(() => existingWs()?.changes.notify()),
+      vscode.window.onDidChangeWindowState((state) => state.focused && existingWs()?.changes.notify()),
+    );
+    // Commits, pushes and checkouts move what there is to compare with.
+    void openRepository(folder.uri.fsPath).then(
+      ({ gitDirs }) => {
+        for (const dir of gitDirs) {
+          const refs = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '{HEAD,packed-refs,refs/**}'));
+          const onRefs = () => existingWs()?.changes.notify();
+          context.subscriptions.push(refs, refs.onDidChange(onRefs), refs.onDidCreate(onRefs), refs.onDidDelete(onRefs));
+        }
+      },
+      () => undefined, // not a git repository
     );
   }
 
@@ -432,7 +437,6 @@ export function deactivate(): void {
 
 /** Opens the database for the first workspace folder. Returns null when no folder is open. */
 const DIFF_SCHEME = 'codedra-change';
-const TERMINAL_WARNING_KEY = 'codedra.worktreeTerminalWarned';
 
 function openWorkspace(context: vscode.ExtensionContext, settings: SettingsService, hooks: WorkspaceHooks): WorkspaceServices | null {
   const folder = vscode.workspace.workspaceFolders?.[0];
@@ -485,12 +489,20 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
     onError: hooks.onUpdaterError,
     onProgress: hooks.onUpdaterProgress,
   });
+  const changes = new BranchChanges({
+    store,
+    projectId: project.id,
+    root: rootPath,
+    storageDir,
+    emit: hooks.emit,
+    parser: { load: loadParsers, exclude: hooks.excludes, maxFileSizeBytes: () => settings.maxFileSizeBytes() },
+  });
   const agent = new AgentService({
     store,
     projectId: project.id,
     projectName: project.name,
     root: rootPath,
-    storageDir,
+    changes,
     llm: async () => {
       const apiKey = await settings.getApiKey();
       return apiKey
@@ -503,21 +515,22 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
       secretPatterns: () => settings.secretFiles(),
     },
     emit: hooks.emit,
-    parser: { load: loadParsers, exclude: hooks.excludes, maxFileSizeBytes: () => settings.maxFileSizeBytes() },
     updateMap: async () => {
       // An update already running may have read the files before they changed, so wait and go again.
       if (updater.busy) await updater.update();
       await updater.update();
     },
   });
-  void agent.init().catch((err) => console.warn('Codedra: could not tidy up after earlier agent sessions', err));
-  workspace = { store, reader, project, scans, updater, agent };
+  agent.init();
+  workspace = { store, reader, project, scans, updater, agent, changes };
+  void changes.refresh();
   return workspace;
 }
 
 function closeWorkspace(): void {
   workspace?.updater.dispose();
   workspace?.agent.dispose();
+  void workspace?.changes.dispose();
   workspace?.store.close();
   workspace = null;
 }

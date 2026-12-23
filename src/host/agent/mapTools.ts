@@ -91,32 +91,30 @@ export class MapTools {
        LIMIT ?`,
       params,
     ) as Record<string, string | number | null>[];
-    const fresh = (this.changeDiff()?.added ?? []).filter((b) =>
-      words.every((w) => `${b.name} ${b.key} ${b.description ?? ''}`.toLowerCase().includes(w.toLowerCase())),
-    );
-    if (rows.length === 0 && fresh.length === 0) return ok('No boxes match. Try fewer or different words, or use grep to search the code.');
+    if (rows.length === 0) return ok('No boxes match. Try fewer or different words, or use grep to search the code.');
     const lines = rows.map((r) => {
       const loc = where(r.file_path as string | null, r.start_line as number | null, r.end_line as number | null);
       const desc = oneLine(r.description as string | null);
       return `${r.id} | ${r.kind} | ${r.name}${loc ? ` | ${loc}` : ''}${desc ? `\n    ${desc}` : ''}`;
     });
     const more = rows.length >= MAX_SEARCH_HITS ? `\n(first ${MAX_SEARCH_HITS} shown; use more words to narrow it)` : '';
-    const added = fresh.slice(0, MAX_SEARCH_HITS).map((b) => `${b.id} | ${b.kind} | ${b.name}${b.filePath ? ` | ${b.filePath}` : ''} | new in this change`);
-    return ok(`${[...added, ...lines].join('\n')}${more}`);
+    return ok(`${lines.join('\n')}${more}`);
   }
 
   // ---- map_get_node ----
 
   getNode(id: string): ToolOutput {
     const diff = this.changeDiff();
-    const added = diff?.added.find((b) => b.id === id);
-    if (diff && added) return ok(describeAdded(added, diff));
+    const has = (list: DiffBox[] | undefined) => list?.some((b) => b.id === id);
     const d = this.reader.node(id);
-    if (!d) return err(`there is no box with the ID ${id}. Use map_search to find boxes.`);
-    const state = diff?.removed.some((b) => b.id === id)
-      ? '\n\nYour change removes this.'
-      : diff?.changed.some((b) => b.id === id)
-        ? "\n\nYour change edits this. What's above is from before the edit."
+    if (!d) {
+      const gone = diff?.removed.find((b) => b.id === id);
+      return gone ? ok(`${gone.name} (${gone.kind}) was removed: it is only in the version on GitHub.`) : err(`there is no box with the ID ${id}. Use map_search to find boxes.`);
+    }
+    const state = has(diff?.added)
+      ? '\n\nNew: this is not on GitHub yet.'
+      : has(diff?.changed)
+        ? '\n\nThis differs from the version on GitHub.'
         : '';
     return ok(this.describeNode(d) + state);
   }
@@ -261,17 +259,17 @@ export class MapTools {
 
   // ---- map_changes ----
 
-  /** The change's map diff so far (§6a). */
+  /** How the map differs from the branch on GitHub. */
   changes(): ToolOutput {
     const diff = this.changeDiff();
     if (!diff || (!diff.added.length && !diff.changed.length && !diff.removed.length && !diff.arrowsAdded.length && !diff.arrowsRemoved.length)) {
-      return ok('No changes to the map yet.');
+      return ok('Nothing on the map differs from the branch on GitHub.');
     }
     const out: string[] = [];
     const boxes = (title: string, list: DiffBox[]) => {
       if (list.length === 0) return;
       out.push(`${title}:`);
-      for (const b of list) out.push(`  - ${b.name} (${b.kind}${b.filePath ? `, ${b.filePath}` : ''}, id ${b.id})${b.description ? ` — ${oneLine(b.description, 100)}` : ''}`);
+      for (const b of list) out.push(`  - ${b.name} (${b.kind}${b.filePath ? `, ${b.filePath}` : ''}, id ${b.id})`);
     };
     boxes('Boxes added', diff.added);
     boxes('Boxes changed', diff.changed);
@@ -285,20 +283,4 @@ export class MapTools {
     arrows('Arrows removed', diff.arrowsRemoved);
     return ok(out.join('\n'));
   }
-}
-
-/** A box that only exists in the change. */
-function describeAdded(box: DiffBox, diff: MapDiff): string {
-  const out = [`${box.name} (${box.kind}), new in your change`];
-  if (box.filePath) out.push(`Code: ${where(box.filePath, box.node?.startLine ?? null, box.node?.endLine)}`);
-  if (box.node?.signature) out.push(`Signature: ${oneLine(box.node.signature, 240)}`);
-  out.push(`Description: ${box.description ?? 'none yet'}`);
-  const arrows = (title: string, list: DiffArrow[], end: 'from' | 'to') => {
-    if (list.length === 0) return;
-    out.push(`${title}:`);
-    for (const a of list.slice(0, MAX_LINKS)) out.push(`  - ${a[end]} (id ${end === 'from' ? a.fromId : a.toId})`);
-  };
-  arrows('Called by', diff.arrowsAdded.filter((a) => a.toId === box.id), 'from');
-  arrows('Calls', diff.arrowsAdded.filter((a) => a.fromId === box.id), 'to');
-  return out.join('\n');
 }

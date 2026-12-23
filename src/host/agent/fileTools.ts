@@ -1,11 +1,11 @@
 // The agent's file tools (Phase 2 spec §3a): read_file, list_dir, glob, grep, write_file, edit_file.
-// Every path is relative to the worktree's workspace root and confined to it: `..`, absolute paths and links that
+// Every path is relative to the workspace root and confined to it: `..`, absolute paths and links that
 // lead outside are refused, which also means these tools can't read through the dependency links (§1a). Files
 // that may hold secrets are never read, written or listed, and anything sent back is scanned for key formats.
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { globToRegExp } from '../llm/workspaceTools';
-import { runGit } from './git';
+import { runGit } from '../changes/git';
 import { redactSecrets, type SecretFiles } from './secrets';
 
 export interface ToolOutput {
@@ -51,7 +51,7 @@ function clean(text: string): string {
 const isBinary = (buf: Buffer): boolean => buf.subarray(0, 8000).includes(0);
 
 export interface FileToolsOptions {
-  /** The worktree's workspace root (absolute). */
+  /** The workspace root (absolute). */
   root: string;
   secrets: SecretFiles;
   /** Called after a file is written or edited, with its path relative to `root`. The map re-parses it (§3a). */
