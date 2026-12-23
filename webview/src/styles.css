@@ -1415,58 +1415,215 @@ button.agent-step:hover:not(:disabled) {
   gap: 6px;
 }
 
-/* ---- the agent's change on the map ---- */
+/* ---- changes on the map: what differs from the branch on GitHub ---- */
 
-.fm-node.change-added {
-  outline: 2px solid var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
-  outline-offset: 2px;
+:root {
+  --fm-change-added: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
+  --fm-change-changed: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+  --fm-change-removed: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
 }
 
-.fm-node.change-changed {
-  outline: 2px solid var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
-  outline-offset: 2px;
+.change-added { --change: var(--fm-change-added); }
+.change-changed,
+.change-impact { --change: var(--fm-change-changed); }
+.change-removed { --change: var(--fm-change-removed); }
+
+/* A changed box: thick coloured border, tinted fill and a glow. */
+.fm-node.change-added,
+.fm-node.change-changed,
+.fm-node.change-removed {
+  border: 2px solid var(--change);
+  border-left-width: 6px;
+  background: color-mix(in srgb, var(--change) 16%, var(--fm-node-bg));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--change) 35%, transparent), 0 0 18px 4px color-mix(in srgb, var(--change) 45%, transparent);
 }
 
 .fm-node.change-removed {
-  outline: 2px dashed var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
-  outline-offset: 2px;
-  opacity: 0.55;
+  border-style: dashed;
+}
+
+.fm-node.change-removed .fm-name {
+  text-decoration: line-through;
 }
 
 /* Not changed itself, but it leads to something that is. */
 .fm-node.change-impact {
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--vscode-gitDecoration-modifiedResourceForeground, #d29922) 30%, transparent);
+  border: 1px dashed var(--change);
+  border-left: 4px solid var(--kind);
 }
 
-.fm-badge.change-added {
-  color: var(--vscode-gitDecoration-addedResourceForeground, #3fb950);
-  border: 1px solid currentColor;
+.fm-change-tab {
+  position: absolute;
+  right: 6px;
+  bottom: 100%;
+  z-index: 1;
+  padding: 1px 8px;
+  border-radius: 5px 5px 0 0;
+  background: var(--change);
+  color: var(--vscode-editor-background);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 15px;
+  white-space: nowrap;
 }
 
-.fm-badge.change-changed {
-  color: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
-  border: 1px solid currentColor;
+.fm-change-tab.change-impact {
+  background: var(--vscode-editor-background);
+  color: var(--change);
+  border: 1px dashed var(--change);
+  border-bottom: 0;
+  font-weight: 600;
 }
 
-.fm-badge.change-removed {
-  color: var(--vscode-gitDecoration-deletedResourceForeground, #f85149);
-  border: 1px solid currentColor;
+/* Groups view: a group, screen or database with changes in it. */
+.react-flow__node.fm-change-added,
+.react-flow__node.fm-change-changed,
+.react-flow__node.fm-change-removed {
+  --change: var(--fm-change-changed);
+  border-radius: 6px;
+  box-shadow: 0 0 0 3px var(--change), 0 0 20px 6px color-mix(in srgb, var(--change) 50%, transparent);
 }
 
-.react-flow__edge.change-added .react-flow__edge-path {
-  stroke: var(--vscode-gitDecoration-addedResourceForeground, #3fb950) !important;
-  stroke-width: 2px !important;
+.react-flow__node.fm-change-added { --change: var(--fm-change-added); }
+.react-flow__node.fm-change-removed { --change: var(--fm-change-removed); }
+
+.react-flow__node.fm-quiet { opacity: 0.22; }
+.react-flow__node.fm-quiet:hover { opacity: 1; }
+.react-flow__node.fm-near { opacity: 0.75; }
+.react-flow__node.fm-focused { outline: 2px solid var(--vscode-focusBorder); outline-offset: 7px; border-radius: 6px; }
+.react-flow__edge.quiet { opacity: 0.12; }
+
+.react-flow__edge.change-added .react-flow__edge-path,
+.react-flow__edge.change-removed .react-flow__edge-path {
+  stroke: var(--change) !important;
+  stroke-width: 3px !important;
+  filter: drop-shadow(0 0 3px var(--change));
 }
 
 .react-flow__edge.change-removed .react-flow__edge-path {
-  stroke: var(--vscode-gitDecoration-deletedResourceForeground, #f85149) !important;
-  stroke-width: 2px !important;
-  stroke-dasharray: 6 4 !important;
+  stroke-dasharray: 8 5 !important;
+}
+
+.react-flow__minimap .mini.change-added,
+.react-flow__minimap .mini.change-changed,
+.react-flow__minimap .mini.change-removed {
+  fill: var(--change);
 }
 
 .fm-group-change {
-  color: var(--vscode-gitDecoration-modifiedResourceForeground, #d29922);
+  color: var(--fm-change-changed);
+  font-weight: 700;
+}
+
+/* The list of changes, over the map's top-left corner. */
+.map-changes {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  width: 270px;
+  max-height: calc(100% - 140px);
+  background: var(--vscode-editorWidget-background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.3));
+  font-size: 12px;
+}
+
+.map-changes-head,
+.map-changes-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.map-changes-controls {
+  border-top: 1px solid var(--border);
+}
+
+.map-changes-controls label {
+  margin-left: auto;
+}
+
+.map-changes button {
+  width: auto;
+  margin: 0;
+  padding: 1px 7px;
+}
+
+.map-changes .map-changes-toggle {
+  padding: 0;
+  background: none;
+  color: var(--vscode-foreground);
+  font-weight: 700;
+}
+
+.map-changes-count {
+  color: var(--change);
   font-weight: 600;
+}
+
+.map-changes-list {
+  min-height: 0;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.map-changes-list h4 {
+  margin: 6px 8px 2px;
+  color: var(--change);
+  font-size: 10.5px;
+  text-transform: uppercase;
+}
+
+.map-changes-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.map-changes-list li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 8px;
+  border-left: 3px solid transparent;
+}
+
+.map-changes-list li:hover,
+.map-changes-list li.current {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.map-changes-list li.current {
+  border-left-color: var(--vscode-focusBorder);
+}
+
+.map-changes .map-changes-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding: 2px 8px 2px 5px;
+  background: none;
+  color: var(--vscode-foreground);
+  text-align: left;
+}
+
+.map-changes-name span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-changes-name .muted {
+  font-size: 10.5px;
 }
 
 .agent-files button.link {

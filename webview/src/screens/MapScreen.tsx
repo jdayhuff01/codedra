@@ -19,6 +19,7 @@ import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, Ma
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { arrowMarks, changeMarks, changeShape, diffPathOf, groupCounts, withChange } from '../map/change';
+import { ChangePanel } from '../map/ChangePanel';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
@@ -159,6 +160,10 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const shape = diff ? changeShape(diff) : '';
   /** The last "show on map" request for the change that has been brought into view. */
   const shownChange = useRef(0);
+  /** Fade what didn't change, so the changes stand out. */
+  const [spotlight, setSpotlight] = useState(true);
+  /** The box last picked in the list of changes. */
+  const [focused, setFocused] = useState<string | null>(null);
 
   // Route list and groups; reloaded whenever the map changes.
   useEffect(() => {
@@ -479,6 +484,52 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     });
   }, [changedNodes, diff, plan, planStep, laid, view, lit, groupFlow]);
 
+  const marks = useMemo(() => (diff ? changeMarks(diff) : null), [diff]);
+  // Only fade when this view has a change to show, and nothing else is being lit.
+  const fading = useMemo(() => {
+    if (!diff || !marks || !laid || !spotlight || lit || groupFlow || planStep) return false;
+    const counts = groupCounts(diff);
+    return laid.nodes.some((n) => counts.has(n.id) || (marks.has(n.id) && marks.get(n.id) !== 'impact'));
+  }, [diff, marks, laid, spotlight, lit, groupFlow, planStep]);
+  const changedGroups = useMemo(() => new Set(diff ? groupCounts(diff).keys() : []), [diff]);
+  const shownNodes = useMemo<Node[]>(() => {
+    if (!marks) return nodes;
+    return nodes.map((n): Node => {
+      const mark = marks.get(n.id);
+      const classes: string[] = [];
+      // Boxes of the code map draw their own mark; the Groups view's are marked from outside.
+      if (n.type === 'featureGroup' && changedGroups.has(n.id)) classes.push('fm-change-changed');
+      else if ((n.type === 'screenBox' || n.type === 'databaseBox') && mark) classes.push(`fm-change-${mark}`);
+      else if (fading && n.type !== 'planned' && n.id !== expanded && n.id !== focused) {
+        if (!mark) classes.push('fm-quiet');
+        else if (mark === 'impact') classes.push('fm-near');
+      }
+      if (n.id === focused) classes.push('fm-focused');
+      return classes.length ? { ...n, className: [n.className, ...classes].filter(Boolean).join(' ') } : n;
+    });
+  }, [nodes, marks, changedGroups, fading, expanded, focused]);
+
+  // A box picked in the list of changes: bring it into view, switching to Everything if need be.
+  const showChanged = useCallback(
+    (id: string) => {
+      setFocused(id);
+      setExpanded(null);
+      setPlanStep(null);
+      if (selected) void request('selection.set', { nodeId: null });
+      if (laid?.nodes.some((n) => n.id === id)) {
+        focusNode(id);
+        return;
+      }
+      centreOn.current = id;
+      if (view?.kind !== 'all') {
+        setHistory([]);
+        setView({ kind: 'all' });
+      }
+      setShowAll(true);
+    },
+    [laid, view, selected, focusNode],
+  );
+
   // "Show on map" for the change: tick the box, and fit what it touches, in Everything if need be.
   useEffect(() => {
     if (!change || change.focusSeq === shownChange.current) return;
@@ -538,19 +589,24 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
-      if (!groupFlow) return laid.edges;
+      if (!groupFlow) {
+        if (!fading) return laid.edges;
+        return laid.edges.map((e) => (changedGroups.has(e.source) || changedGroups.has(e.target) ? e : { ...e, className: `${e.className} quiet` }));
+      }
       return laid.edges.map((e) => {
         const on = groupFlow.edges.has(e.id);
         return { ...e, className: `${e.className} ${on ? 'lit' : 'dim'}`, zIndex: on ? 1 : 0 };
       });
     }
-    const marks = diff ? arrowMarks(diff) : null;
+    const changed = diff ? arrowMarks(diff) : null;
     return laid.edges.map((e) => {
       const edge = toFlowEdge(e, lit, view?.kind === 'route');
-      const mark = marks?.get(`${e.from}>${e.to}`);
-      return mark ? { ...edge, className: `${edge.className} change-${mark}`, zIndex: 1 } : edge;
+      const mark = changed?.get(`${e.from}>${e.to}`);
+      if (!mark) return fading ? { ...edge, className: `${edge.className} quiet` } : edge;
+      const color = `var(--fm-change-${mark})`;
+      return { ...edge, className: `${edge.className} change-${mark}`, zIndex: 1, markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color } };
     });
-  }, [laid, lit, view, groupFlow, diff]);
+  }, [laid, lit, view, groupFlow, diff, fading, changedGroups]);
 
   const routes = overview?.routes ?? [];
   const screens = overview?.screens ?? [];
@@ -737,7 +793,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
 
       <div className="map-canvas">
         <ReactFlow
-          nodes={nodes}
+          nodes={shownNodes}
           edges={edges}
           nodeTypes={nodeTypes}
           onNodeClick={(event, n) => {
@@ -746,6 +802,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             // A box the plan will create has nothing to open yet.
             if (n.type === 'planned') return;
             setPlanStep(null);
+            setFocused(null);
             // A box with changes opens its diff.
             const file = diff && diffPathOf(diff, n.id);
             if (file && change && expanded !== n.id) void request('change.openDiff', { path: file });
@@ -779,6 +836,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           }}
           onPaneClick={() => {
             setPlanStep(null);
+            setFocused(null);
             setExpanded(null);
             void request('selection.set', { nodeId: null });
           }}
@@ -795,7 +853,9 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             pannable
             zoomable
             nodeClassName={(n) =>
-              n.type === 'planned'
+              marks?.has(n.id) && marks.get(n.id) !== 'impact'
+                ? `mini change-${marks.get(n.id)}`
+                : n.type === 'planned'
                 ? 'mini'
                 : n.type === 'featureGroup'
                 ? 'mini kind-group'
@@ -807,6 +867,16 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             }
           />
         </ReactFlow>
+        {diff && (
+          <ChangePanel
+            diff={diff}
+            current={focused}
+            spotlight={spotlight}
+            onSpotlight={setSpotlight}
+            onShow={showChanged}
+            onDiff={(path) => void request('change.openDiff', { path })}
+          />
+        )}
         {legend && <Legend frontend={screens.length > 0} schema={databases.length > 0} />}
         {loading && !laid && <p className="muted map-message">Laying out the map…</p>}
       </div>

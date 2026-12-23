@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them.
+
 ## 0.3.0 (Preview)
 
 - The agent now edits your files directly, on the branch you have checked out. The separate worktree, Apply, Discard and "Open terminal in change" are gone: review, commit or undo with git. It doesn't commit or push unless you ask.

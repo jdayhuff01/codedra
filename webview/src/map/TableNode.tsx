@@ -4,6 +4,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react';
 import { memo } from 'react';
 import type { MapNode, SchemaColumnView } from '../../../src/shared/protocol';
 import { TABLE_MAX_COLUMNS, tableSize } from './kinds';
+import { ChangeTab } from './ChangePanel';
 import { PlanBadges } from './plan';
 import type { ChangeMark } from './change';
 
@@ -33,6 +34,7 @@ function TableNodeView({ data }: NodeProps<TableFlowNode>) {
   return (
     <>
     <PlanBadges steps={data.planSteps} />
+    <ChangeTab mark={data.change} />
     <div
       className={`fm-node fm-table kind-db emphasis-${emphasis}${expanded ? ' expanded' : ''}${data.change ? ` change-${data.change}` : ''}`}
       style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}

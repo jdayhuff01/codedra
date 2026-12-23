@@ -4,6 +4,7 @@ import { memo } from 'react';
 import type { MapNode } from '../../../src/shared/protocol';
 import { GROUP_COLORS } from './GroupNode';
 import { fileLine, KIND_LABEL, KIND_TAG, nodeSize, paramsLine } from './kinds';
+import { ChangeTab } from './ChangePanel';
 import { PlanBadges } from './plan';
 import type { ChangeMark } from './change';
 
@@ -30,14 +31,11 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   const { node, emphasis, group, context, expanded } = data;
   const size = nodeSize(node);
   const badges: { text: string; title: string; cls: string }[] = [];
-  if (data.change === 'added') badges.push({ text: 'new', title: 'Not on GitHub yet. Click to see the code.', cls: 'change-added' });
-  if (data.change === 'changed') badges.push({ text: 'edited', title: 'Differs from GitHub. Click to see what changed.', cls: 'change-changed' });
-  if (data.change === 'removed') badges.push({ text: 'removed', title: 'Removed: still on GitHub.', cls: 'change-removed' });
   /** Tables and databases read from the models are described by the AI; other database boxes aren't. */
   const fromSchema = Boolean(node.table || node.database);
   if (node.sccId) badges.push({ text: '⟲', title: 'Part of a cycle: functions that call each other', cls: 'cycle' });
   if (data.change === 'removed' || (data.change === 'added' && node.descriptionStatus !== 'done')) {
-    // Already badged, and there may be nothing to describe or update.
+    // Its change tab says enough, and there may be nothing to describe or update.
   } else if (node.descriptionStatus === 'stale') badges.push({ text: 'stale', title: 'Changed since it was described. Click Update to describe it again.', cls: 'stale' });
   else if (node.descriptionStatus !== 'done' && ((node.kind !== 'db' && node.kind !== 'external') || fromSchema)) {
     badges.push({ text: 'new', title: 'Not described yet. Click Update to describe it.', cls: 'stale' });
@@ -59,6 +57,7 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   return (
     <>
     <PlanBadges steps={data.planSteps} />
+    <ChangeTab mark={data.change} />
     <div
       className={`fm-node kind-${node.kind} emphasis-${emphasis}${context ? ' context' : ''}${expanded ? ' expanded' : ''}${data.change ? ` change-${data.change}` : ''}`}
       style={{ width: size.width, ...(expanded ? { minHeight: size.height } : { height: size.height }) }}
