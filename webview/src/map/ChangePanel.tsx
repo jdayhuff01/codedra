@@ -23,6 +23,8 @@ export function ChangeTab({ mark }: { mark?: ChangeMark }) {
 /** Every new, edited and removed box. A name shows it on the map; "diff" opens its file's changes. */
 export function ChangePanel(props: {
   diff: MapDiff;
+  /** `diff` holds only the open group's boxes. */
+  inGroup: boolean;
   current: string | null;
   spotlight: boolean;
   onSpotlight: (on: boolean) => void;
@@ -37,7 +39,10 @@ export function ChangePanel(props: {
     ['removed', 'Removed', diff.removed],
   ];
   const all = sections.flatMap(([, , boxes]) => boxes);
-  if (all.length === 0) return null;
+  if (all.length === 0) {
+    // Said rather than hidden, so it doesn't look like the changes are gone.
+    return props.inGroup ? <div className="map-changes map-changes-head muted">No changes in this group</div> : null;
+  }
 
   const at = all.findIndex((b) => b.id === current);
   const step = (by: number) => {
@@ -49,7 +54,7 @@ export function ChangePanel(props: {
     <div className="map-changes">
       <div className="map-changes-head">
         <button className="map-changes-toggle" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-          {open ? '▾' : '▸'} Changes
+          {open ? '▾' : '▸'} {props.inGroup ? 'Changes in this group' : 'Changes'}
         </button>
         {sections.map(([mark, label, boxes]) =>
           boxes.length ? (

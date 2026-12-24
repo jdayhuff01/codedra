@@ -2,7 +2,7 @@
 
 ## 0.4.0 (Preview)
 
-- Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them.
+- Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them. In a group's view, the list shows only that group's changes.
 
 ## 0.3.0 (Preview)
 

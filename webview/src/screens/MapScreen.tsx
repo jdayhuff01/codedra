@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit } from '../../../src/shared/protocol';
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
-import { arrowMarks, changeMarks, changeShape, diffPathOf, groupCounts, withChange } from '../map/change';
+import { arrowMarks, changeMarks, changeShape, changesInGroup, diffPathOf, groupCounts, withChange } from '../map/change';
 import { ChangePanel } from '../map/ChangePanel';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
@@ -869,7 +869,8 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         </ReactFlow>
         {diff && (
           <ChangePanel
-            diff={diff}
+            diff={view?.kind === 'group' ? changesInGroup(diff, view.id) : diff}
+            inGroup={view?.kind === 'group'}
             current={focused}
             spotlight={spotlight}
             onSpotlight={setSpotlight}

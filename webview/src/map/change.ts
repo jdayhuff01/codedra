@@ -17,10 +17,14 @@ export function withChange(
 ): { nodes: MapNode[]; edges: MapEdge[] } {
   const nodes = new Map(visible.nodes.map((n) => [n.id, n]));
   const arrows = [...diff.arrowsAdded, ...diff.arrowsRemoved];
-  // Everything also shows boxes the changes touch that are hidden because no route reaches them.
+  // Everything also shows boxes the changes touch that are hidden because no route reaches them, and a
+  // group's view shows its own changed ones, so every change in its list is on it.
   if (view.kind === 'all') {
     const touched = new Set([...diff.changed.map((b) => b.id), ...arrows.flatMap((a) => [a.fromId, a.toId])]);
     for (const n of graph.nodes) if (touched.has(n.id)) nodes.set(n.id, n);
+  } else if (view.kind === 'group') {
+    const own = new Set(diff.changed.filter((b) => b.groupId === view.id).map((b) => b.id));
+    for (const n of graph.nodes) if (own.has(n.id)) nodes.set(n.id, n);
   }
   // New boxes are on the map already; removed ones usually aren't.
   const real = new Map(graph.nodes.map((n) => [n.id, n]));
@@ -56,7 +60,7 @@ export function withChange(
   // Arrows hidden along with a box that is now shown.
   for (const e of graph.edges) {
     const pair = `${e.from}>${e.to}`;
-    if (view.kind === 'all' && !drawn.has(pair) && nodes.has(e.from) && nodes.has(e.to)) {
+    if ((view.kind === 'all' || view.kind === 'group') && !drawn.has(pair) && nodes.has(e.from) && nodes.has(e.to)) {
       drawn.add(pair);
       edges.push(e);
     }
@@ -95,6 +99,12 @@ function reaches(edges: readonly MapEdge[], from: string, to: string): boolean {
     }
   }
   return false;
+}
+
+/** The boxes of one group only, for the list of changes in its view. */
+export function changesInGroup(diff: MapDiff, groupId: string): MapDiff {
+  const own = (boxes: DiffBox[]) => boxes.filter((b) => b.groupId === groupId);
+  return { ...diff, added: own(diff.added), changed: own(diff.changed), removed: own(diff.removed) };
 }
 
 /** Changes when boxes or arrows come or go, so the map needs laying out again. */
