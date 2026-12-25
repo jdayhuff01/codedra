@@ -272,6 +272,8 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     rescan: () => ui.startScan(context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, [])),
     updateDescriptions: () => void updateDescriptions(),
+    connectClaudeCode: () => void mcp?.connect(),
+    claudeCodeConnected: () => mcp?.connected ?? false,
     descriptionsState,
     openSetup: () => show('setup'),
     revealMap: () => show('map'),
@@ -304,7 +306,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const router = createRouter(settings, ws, ui);
-  mcp = new McpConnection(context, ws, () => selection, claudeAvailable);
+  mcp = new McpConnection(context, ws, () => selection, claudeAvailable, () => broadcast('mcp.status', { connected: mcp?.connected ?? false }));
   context.subscriptions.push(
     mcp,
     vscode.commands.registerCommand('codedra.connectClaudeCode', () => mcp?.connect()),

@@ -137,6 +137,17 @@ describe('the MCP server', () => {
     expect(r.text).toContain('Scan Workspace');
   });
 
+  it('reports only clients that have the token', async () => {
+    let seen = 0;
+    const other = await startMcpServer({ port: 0, token: TOKEN, version: '0.0.0', workspace: () => null, onClient: () => seen++ });
+    const send = (token: string) => fetch(`http://127.0.0.1:${other.port}${MCP_PATH}`, { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: '{}' });
+    await send('wrong');
+    expect(seen).toBe(0);
+    await send(TOKEN);
+    expect(seen).toBe(1);
+    await other.close();
+  });
+
   it('reports a port that is taken, and frees its own when closed', async () => {
     const options = { token: TOKEN, version: '0.0.0', workspace: () => null };
     await expect(startMcpServer({ ...options, port: server.port })).rejects.toMatchObject({ code: 'EADDRINUSE' });

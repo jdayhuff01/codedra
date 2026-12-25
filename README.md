@@ -57,7 +57,7 @@ For apps whose halves talk through messages instead of HTTP. VS Code extensions 
 | Messages a webview panel sends to its extension (`acquireVsCodeApi().postMessage(...)`, directly or through your own helper such as `request('scan.start')`) | A backend call from the screen, labelled with its trigger, to the handler that answers it |
 | Handlers: a table keyed by message name (`{ 'scan.start': (p) => … }`), a `switch (msg.type)`, or `if (msg.type === '…')` on the extension side | An entry point with an **MSG** tag in the routes column, with its own flow |
 | Commands registered with `vscode.commands.registerCommand` | An entry point with a **CMD** tag, named by its title from `package.json` ("Codedra: Rescan") |
-| Messages the extension sends back that a screen listens for | Listed in the Inspector under **Listens for** |
+| Messages the extension sends back that a screen listens for | Listed in the **CodedraMap** sidebar view under **Listens for** |
 | A separate panel or sidebar view with its own root component | A screen of its own |
 
 Messages sent but not handled, and handlers nothing sends, are reported like unmatched HTTP calls. Look-alikes are ignored: Redux and `useReducer` actions, translation keys, logging, Node and DOM events, `window.parent.postMessage`, and VS Code's built-in commands.
@@ -105,7 +105,7 @@ Calls to these show up as their own boxes at the end of a flow:
 On the map:
 - **Groups** is the starting view: screens on the left, feature groups in the middle, databases on the right, with arrows for the calls between them.
 - **Click a box once** to see its description and light up everything connected to it. **Click it again** to zoom in: a group opens, a screen shows end to end, a route shows its flow, a database shows its tables, and any other box (a table included) shows everything connected to it. **← Back** returns. Double-click opens the code.
-- The **Inspector** in the sidebar shows the selected box: description, inputs and outputs, callers and callees, the flows it's part of, and its code.
+- The **CodedraMap** view in the sidebar shows the selected box: description, inputs and outputs, callers and callees, the flows it's part of, and its code.
 - Saving a file updates the map's structure straight away. **Update** describes what's new or changed, and a line under the toolbar shows each step and then how it went; **Rescan** scans the whole workspace again.
 
 ## Walkthroughs
@@ -124,7 +124,7 @@ While a walkthrough is open, plan and change highlighting are hidden. A walkthro
 While VS Code is open, Claude Code and other MCP clients on the same computer can read the map and show walkthroughs on it. It is off until you turn it on.
 
 1. Open the project in VS Code and scan it.
-2. Run **Codedra: Connect Claude Code**. It turns on `codedra.mcp.enabled`, starts the server, and either sets Claude Code up for this folder or copies the command so you can.
+2. Click **Connect Claude Code** at the top of the **CodedraMap** sidebar view (or run **Codedra: Connect Claude Code**). It turns on `codedra.mcp.enabled`, starts the server, and either sets Claude Code up for this folder or copies the command so you can.
 3. Start a new Claude Code session in the folder (or run `/mcp` in an open one) and ask, for example, "Use Codedra to show me how placing an order works."
 
 The copied command looks like this:
@@ -209,7 +209,7 @@ Other scripts:
 | `src/host/llm/` | App brief, gap fill, descriptions, impact review, grouping |
 | `src/host/store/` | SQLite storage and migrations |
 | `src/host/scan/` | Full scans and incremental updates |
-| `webview/src/` | The React UI: map, Inspector and setup screens |
+| `webview/src/` | The React UI: map, sidebar and setup screens |
 | `fixtures/` | Small Express, FastAPI, React Native, React, VS Code extension and Godot apps the tests scan |
 | `test/` | Tests |
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A **Connect Claude Code** button in the sidebar, so you don't need the command palette. It greys out and reads "Already connected" once the server is running and Claude Code is set up.
+- The sidebar's **Inspector** view is now called **CodedraMap**.
+- Unused components no longer count as out of date. Update never describes them, so the count could never reach zero. They keep their "unused" badge.
+
 ## 0.6.0 (Preview)
 
 - Walkthroughs: ask the agent how something works and it shows the path on the map, with numbered steps, a note for each and arrows that flow. Steps the map can't confirm are marked. Start a new agent session to use it.

@@ -880,6 +880,14 @@ body.in-sidebar {
   padding: 8px 12px 24px;
 }
 
+.insp-connect {
+  padding: 8px 12px 0;
+}
+
+.insp-connect button {
+  width: 100%;
+}
+
 .inspector.empty {
   display: flex;
   flex-direction: column;

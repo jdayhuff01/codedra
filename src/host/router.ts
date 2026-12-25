@@ -41,6 +41,8 @@ export interface UiActions {
   openBrief(): Promise<void>;
   /** The Update button: LLM on what's out of date only. */
   updateDescriptions(): void;
+  connectClaudeCode(): void;
+  claudeCodeConnected(): boolean;
   descriptionsState(): DescriptionsState;
   /** Saves the context package and opens Claude Code on it, or copies it to the clipboard (spec screen 7). */
   sendHandoff(targetId: string, prompt: string): Promise<HandoffSent>;
@@ -118,6 +120,8 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     },
     'brief.open': () => ui.openBrief(),
     'descriptions.update': () => ui.updateDescriptions(),
+    'mcp.connect': () => ui.connectClaudeCode(),
+    'mcp.status': () => ({ connected: ui.claudeCodeConnected() }),
     'descriptions.getState': () => ui.descriptionsState(),
 
     'handoff.preview': async (payload) => {

@@ -8,6 +8,8 @@ import { MapTools } from '../agent/mapTools';
 import { MCP_PATH, startMcpServer, type McpWorkspace, type RunningMcpServer } from './server';
 
 const PORT_KEY = 'codedra.mcpPort';
+/** The port Claude Code is known to be set up with. A move to another port makes it stale. */
+const CONNECTED_KEY = 'codedra.mcpConnectedPort';
 const SERVER_NAME = 'codedra';
 
 export class McpConnection implements vscode.Disposable {
@@ -21,7 +23,19 @@ export class McpConnection implements vscode.Disposable {
     private readonly workspace: () => WorkspaceServices | null,
     private readonly selection: () => string | null,
     private readonly claudeAvailable: () => Promise<boolean>,
+    private readonly onChange: () => void,
   ) {}
+
+  /** The server is running, and Claude Code (or another client with the token) is set up for it. */
+  get connected(): boolean {
+    return this.server !== null && this.context.workspaceState.get<number>(CONNECTED_KEY) === this.server.port;
+  }
+
+  private async remember(port: number | undefined): Promise<void> {
+    if (this.context.workspaceState.get<number>(CONNECTED_KEY) === port) return;
+    await this.context.workspaceState.update(CONNECTED_KEY, port);
+    this.onChange();
+  }
 
   private get enabled(): boolean {
     return vscode.workspace.getConfiguration('codedra').get<boolean>('mcp.enabled', false);
@@ -33,6 +47,7 @@ export class McpConnection implements vscode.Disposable {
       .then(async () => {
         if (this.enabled && !this.disposed) await this.start();
         else await this.stop();
+        this.onChange();
       })
       .catch((err) => {
         void vscode.window.showErrorMessage(`Codedra couldn't start the MCP server: ${err instanceof Error ? err.message : String(err)}`);
@@ -57,7 +72,8 @@ export class McpConnection implements vscode.Disposable {
     const token = await this.token(ws);
     const saved = this.context.workspaceState.get<number>(PORT_KEY);
     const version = String((this.context.extension.packageJSON as { version: string }).version);
-    const listen = (port: number) => startMcpServer({ port, token, version, workspace: () => this.current() });
+    const onClient = () => void this.remember(this.server?.port);
+    const listen = (port: number) => startMcpServer({ port, token, version, workspace: () => this.current(), onClient });
 
     // The saved port first, a few times: a window that is reloading may not have let go of it yet.
     if (saved) {
@@ -137,6 +153,7 @@ export class McpConnection implements vscode.Disposable {
       // Local scope, Claude Code's default: kept in the user's own settings for this folder, not in the repo.
       await claude(['mcp', 'remove', SERVER_NAME, '--scope', 'local'], cwd);
       const ok = await claude(add, cwd);
+      await this.remember(ok ? this.server?.port : undefined);
       void vscode.window.showInformationMessage(
         ok
           ? 'Codedra: Claude Code is set up for this folder. Start a new Claude Code session, or run /mcp in an open one.'

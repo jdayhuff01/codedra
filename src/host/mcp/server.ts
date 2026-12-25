@@ -37,6 +37,8 @@ export interface McpServerOptions {
   token: string;
   version: string;
   workspace: () => McpWorkspace | null;
+  /** Called for each request that carried the right token: proof a client is set up. */
+  onClient?: () => void;
 }
 
 export interface RunningMcpServer {
@@ -62,6 +64,7 @@ export async function startMcpServer(options: McpServerOptions): Promise<Running
     if (req.headers.origin !== undefined) return refuse(403, 'Requests from web pages are not allowed.');
     if (!timingSafeEqual(digest(req.headers.authorization ?? ''), expected)) return refuse(401, 'Missing or wrong token.');
     if (req.url?.split('?')[0] !== MCP_PATH) return refuse(404, 'Not found.');
+    options.onClient?.();
     void serve(req, res);
   });
 

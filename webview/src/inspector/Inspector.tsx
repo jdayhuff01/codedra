@@ -20,6 +20,41 @@ import { columnTitle } from '../map/TableNode';
 import { onEvent, request } from '../rpc';
 
 export function Inspector() {
+  return (
+    <>
+      <ConnectClaude />
+      <Details />
+    </>
+  );
+}
+
+function ConnectClaude() {
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    void request('mcp.status').then((s) => setConnected(s.connected));
+    return onEvent('mcp.status', (s) => setConnected(s.connected));
+  }, []);
+
+  return (
+    <div className="insp-connect">
+      <button
+        className="secondary"
+        disabled={connected}
+        onClick={() => void request('mcp.connect')}
+        title={
+          connected
+            ? 'To set it up again, run "Codedra: Connect Claude Code" from the command palette'
+            : 'Let Claude Code read this map and show walkthroughs on it'
+        }
+      >
+        {connected ? 'Already connected' : 'Connect Claude Code'}
+      </button>
+    </div>
+  );
+}
+
+function Details() {
   const [nodeId, setNodeId] = useState<string | null>(null);
   const [detail, setDetail] = useState<NodeDetail | null>(null);
   const [flow, setFlow] = useState<FlowInfo | null>(null);

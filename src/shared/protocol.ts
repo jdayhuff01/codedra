@@ -264,6 +264,11 @@ export interface FlowInfo {
   steps: FlowStepInfo[];
 }
 
+/** Whether the MCP server is running with a client set up for it. */
+export interface McpStatus {
+  connected: boolean;
+}
+
 /** One end of an arrow, seen from the node in the Inspector. */
 export interface NodeLink {
   edgeId: string;
@@ -505,6 +510,9 @@ export interface RequestMap {
    * arrives as `descriptions.state` events.
    */
   'descriptions.update': { payload: void; result: void };
+  /** The sidebar's button for "Codedra: Connect Claude Code". */
+  'mcp.connect': { payload: void; result: void };
+  'mcp.status': { payload: void; result: McpStatus };
   'descriptions.getState': { payload: void; result: DescriptionsState };
   /** The context package a hand-off would send, for the preview (spec §3b). */
   'handoff.preview': { payload: { targetId: string; prompt: string }; result: HandoffPreview };
@@ -596,6 +604,7 @@ export interface EventMap {
   'map.focusDatabase': { databaseId: string };
   /** The Update button's state: how many boxes are out of date, and whether an update is running. */
   'descriptions.state': DescriptionsState;
+  'mcp.status': McpStatus;
   /**
    * The agent's reply as it is written. `note` is a progress note between tool calls. `reset` means the
    * reply is being asked for again, so what has arrived so far should be dropped.

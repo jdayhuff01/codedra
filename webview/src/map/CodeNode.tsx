@@ -34,8 +34,8 @@ function CodeNodeView({ data }: NodeProps<CodeFlowNode>) {
   /** Tables and databases read from the models are described by the AI; other database boxes aren't. */
   const fromSchema = Boolean(node.table || node.database);
   if (node.sccId) badges.push({ text: '⟲', title: 'Part of a cycle: functions that call each other', cls: 'cycle' });
-  if (data.change === 'removed' || (data.change === 'added' && node.descriptionStatus !== 'done')) {
-    // Its change tab says enough, and there may be nothing to describe or update.
+  if (node.unused || data.change === 'removed' || (data.change === 'added' && node.descriptionStatus !== 'done')) {
+    // Unused code isn't described. A change tab says enough, and there may be nothing to describe or update.
   } else if (node.descriptionStatus === 'stale') badges.push({ text: 'stale', title: 'Changed since it was described. Click Update to describe it again.', cls: 'stale' });
   else if (node.descriptionStatus !== 'done' && ((node.kind !== 'db' && node.kind !== 'external') || fromSchema)) {
     badges.push({ text: 'new', title: 'Not described yet. Click Update to describe it.', cls: 'stale' });

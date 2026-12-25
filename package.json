@@ -163,7 +163,7 @@
         },
         {
           "id": "codedra.inspector",
-          "name": "Inspector",
+          "name": "CodedraMap",
           "type": "webview"
         },
         {

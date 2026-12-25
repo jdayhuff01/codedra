@@ -897,7 +897,7 @@ export interface FrontendCallInput {
  * Boxes the AI describes (so the Update button counts them): everything but services, helpers and
  * databases, except that tables and databases read from the models are described too.
  */
-export const DESCRIBED_BY_LLM = `(kind NOT IN ('db', 'external', 'ui_helper')
+export const DESCRIBED_BY_LLM = `((kind NOT IN ('db', 'external', 'ui_helper') AND NOT (kind = 'component' AND frontend_reachable IS 0))
   OR id IN (SELECT node_id FROM db_tables) OR id IN (SELECT node_id FROM db_databases))`;
 
 const isSkipped = (status: string): boolean => status === 'ignored' || status === 'unsupported';

@@ -65,7 +65,7 @@ function TableNodeView({ data }: NodeProps<TableFlowNode>) {
         {shown.map((c) => (
           <ColumnRow key={c.name} column={c} />
         ))}
-        {columns.length > shown.length && <li className="fm-column more muted">+{columns.length - shown.length} more (see the Inspector)</li>}
+        {columns.length > shown.length && <li className="fm-column more muted">+{columns.length - shown.length} more (see CodedraMap in the sidebar)</li>}
         {columns.length === 0 && <li className="fm-column muted">No columns found in the code</li>}
       </ul>
       <div className="fm-node-foot">
