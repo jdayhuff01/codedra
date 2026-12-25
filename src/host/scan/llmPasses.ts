@@ -63,6 +63,8 @@ export interface LlmPassResult {
   keptByReview: number;
   flaggedByReview: number;
   groups: number;
+  /** Why the latest call that failed did, if any failed. */
+  lastError: string | null;
 }
 
 export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
@@ -80,13 +82,17 @@ export async function runLlmPasses(o: LlmPassOptions): Promise<LlmPassResult> {
     keptByReview: 0,
     flaggedByReview: 0,
     groups: 0,
+    lastError: null,
   };
   if (o.mode === 'incremental' && !existsSync(path.join(root, BRIEF_PATH))) {
     result.skipped = 'no_brief';
     return result;
   }
   clearCodeCache();
-  const llm = new LlmClient(setup.transport, (record) => llmStore.logCall(project.id, scanId, record));
+  const llm = new LlmClient(setup.transport, (record) => {
+    if (record.status === 'error') result.lastError = record.error;
+    llmStore.logCall(project.id, scanId, record);
+  });
   const approve = async (count: number) => {
     if (!o.approvalLimit || count <= o.approvalLimit || !o.confirm) return true;
     return o.confirm(count);

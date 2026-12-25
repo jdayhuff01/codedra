@@ -2,7 +2,7 @@
   "name": "codedra",
   "displayName": "Codedra",
   "description": "An interactive map of how your app works: routes, the code behind them, screens, and the database, described in plain English. Stay connected to code your AI agents write.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "jdayhuff01",
   "preview": true,
   "license": "MIT",
@@ -72,6 +72,11 @@
       {
         "command": "codedra.setApiKey",
         "title": "Set Anthropic API Key",
+        "category": "Codedra"
+      },
+      {
+        "command": "codedra.connectClaudeCode",
+        "title": "Connect Claude Code",
         "category": "Codedra"
       },
       {
@@ -270,6 +275,12 @@
           "scope": "application",
           "description": "The most one agent session can spend, in US dollars, before it asks whether to continue."
         },
+        "codedra.mcp.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Let coding agents on this computer, such as Claude Code, read the map through an MCP server while VS Code is open. They need the token that \"Codedra: Connect Claude Code\" sets up."
+        },
         "codedra.secretFiles": {
           "type": "array",
           "items": {
@@ -313,6 +324,9 @@
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@modelcontextprotocol/node": "^2.1.3",
+    "@modelcontextprotocol/server": "^2.6.0",
     "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

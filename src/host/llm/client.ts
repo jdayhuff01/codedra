@@ -16,8 +16,14 @@ export type LlmPurpose =
   | 'describe_screen' | 'agent' | 'agent_title';
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh';
 
+/** How long one attempt may take, and how many more to make. Left out, the transport's own limits apply. */
+export interface CallLimits {
+  timeout?: number;
+  maxRetries?: number;
+}
+
 /** Sends one request. Swapped for a fake in tests, and for the gateway in Phase 2. */
-export type Transport = (params: MessageCreateParamsNonStreaming, options: { signal?: AbortSignal }) => Promise<BetaMessage>;
+export type Transport = (params: MessageCreateParamsNonStreaming, options: { signal?: AbortSignal } & CallLimits) => Promise<BetaMessage>;
 
 export interface StreamHandlers {
   /** A piece of the reply as it is written. */
@@ -84,6 +90,18 @@ export class LlmCancelledError extends Error {
   }
 }
 
+// Descriptions are small calls that answer in seconds, so a silent one is given up on quickly. The others
+// (the brief, gap fill, grouping) can rightly take minutes.
+const SHORT: CallLimits = { timeout: 60_000, maxRetries: 2 };
+const LONGER: CallLimits = { timeout: 120_000, maxRetries: 2 };
+const LIMITS: Partial<Record<LlmPurpose, CallLimits>> = {
+  describe_node: SHORT,
+  describe_flow: SHORT,
+  describe_screen: SHORT,
+  describe_group: LONGER,
+  impact_review: LONGER,
+};
+
 // Server-side refusal fallback: on a policy decline the API re-runs the request on a fallback model
 // chosen by refusal category. Models without fallback support run the request on their own.
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
@@ -103,9 +121,25 @@ export class LlmClient {
   ) {}
 
   /** A transport that calls the Anthropic API with the user's key. */
-  static anthropicTransport(apiKey: string): Transport {
-    const client = new Anthropic({ apiKey, maxRetries: 4, timeout: 5 * 60_000 });
-    return (params, options) => client.beta.messages.create(params, { signal: options.signal });
+  static anthropicTransport(apiKey: string, onRetry?: (message: string) => void, send: typeof fetch = fetch): Transport {
+    const client = new Anthropic({ apiKey, maxRetries: 4, timeout: 5 * 60_000, fetch: send });
+    return (params, { signal, timeout = client.timeout, maxRetries = client.maxRetries }) => {
+      // The SDK retries silently. Watching this call's attempts is how the user hears about it.
+      let attempt = 0;
+      let problem = '';
+      const watched: typeof fetch = async (input, init) => {
+        if (++attempt > 1) onRetry?.(`${problem}, retrying (${attempt} of ${maxRetries + 1})…`);
+        try {
+          const response = await send(input, init);
+          if (!response.ok) problem = `Anthropic returned an error (${response.status})`;
+          return response;
+        } catch (err) {
+          problem = 'No reply from Anthropic';
+          throw err;
+        }
+      };
+      return client.withOptions({ timeout, maxRetries, fetch: watched }).beta.messages.create(params, { signal });
+    };
   }
 
   /** The streaming transport, used by the agent. */
@@ -120,7 +154,7 @@ export class LlmClient {
   }
 
   async request(req: LlmRequest, outputSchema?: Record<string, unknown>): Promise<BetaMessage> {
-    return this.call(req, outputSchema, (params) => this.transport(params, { signal: req.signal }));
+    return this.call(req, outputSchema, (params) => this.transport(params, { signal: req.signal, ...LIMITS[req.purpose] }));
   }
 
   /** Like `request`, but the reply arrives piece by piece through `handlers`. Resolves with the whole message. */

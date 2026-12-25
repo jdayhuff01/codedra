@@ -38,6 +38,7 @@ import { LlmStore } from '../store/llmStore';
 import { now, type Store } from '../store/store';
 import { classifyCommand, isAllowedWithoutAsking } from './commandPolicy';
 import { FileTools, type ToolOutput } from './fileTools';
+import type { Walkthroughs } from '../walkthrough';
 import { MapTools } from './mapTools';
 import { blockedInPlanMode, buildPlan, planAsText } from './plan';
 import { buildSystemPrompt } from './prompt';
@@ -87,6 +88,8 @@ export interface AgentServiceOptions {
   changes: BranchChanges;
   /** Brings the map up to date with the user's files, after the agent has edited them. */
   updateMap?: () => Promise<void>;
+  /** Where map_show draws. */
+  walkthroughs?: Walkthroughs;
 }
 
 /** A session while it is working. */
@@ -582,7 +585,7 @@ export class AgentService {
     const { store, projectId, root, changes } = this.options;
     const output = await runTool(name, input, {
       files: new FileTools({ root, secrets: this.secrets() }),
-      map: new MapTools(store, projectId, () => changes.overlay()?.diff ?? null),
+      map: new MapTools(store, projectId, () => changes.overlay()?.diff ?? null, (request) => this.options.walkthroughs?.show(request)),
     });
     if (!isReadOnlyTool(name) && !output.isError) await this.filesChanged();
     return output;

@@ -1,4 +1,4 @@
-// The agent's map tools (Phase 2 spec §3c): map_search, map_get_node, map_get_flow, map_impact, map_changes.
+// The agent's map tools (Phase 2 spec §3c): map_search, map_get_node, map_get_flow, map_impact, map_changes, map_show.
 // They answer from the code map in plain text, so the agent can learn how the app fits together before it reads
 // files. No LLM call is involved. The open change's map diff is laid on top: new boxes can be found and
 // looked up, and changed or removed ones say so. (`map_add_link` and `map_set_description`, which write to
@@ -8,6 +8,7 @@ import { MapReader } from '../store/mapReader';
 import { LlmStore } from '../store/llmStore';
 import type { Store } from '../store/store';
 import type { ToolOutput } from './fileTools';
+import { resolveWalkthrough, type WalkthroughRequest } from '../walkthrough';
 
 const MAX_SEARCH_HITS = 25;
 const MAX_LINKS = 25;
@@ -32,6 +33,8 @@ export class MapTools {
     private readonly projectId: string,
     /** The open change's map diff, if the agent has edited anything. */
     private readonly changeDiff: () => MapDiff | null = () => null,
+    /** Draws a walkthrough on the map. */
+    private readonly display: (request: WalkthroughRequest) => void = () => {},
   ) {
     this.reader = new MapReader(store.sql);
     this.llm = new LlmStore(store.sql);
@@ -74,20 +77,26 @@ export class MapTools {
   search(query: string): ToolOutput {
     const words = query.trim().split(/\s+/).filter(Boolean);
     if (words.length === 0) return err('query is required.');
-    const like = (w: string) => `%${w.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
-    // Every word must appear in the name, key, route path or description.
-    const conditions = words.map(
-      () => `(n.name LIKE ? ESCAPE '\\' OR n.symbol_key LIKE ? ESCAPE '\\' OR n.route_path LIKE ? ESCAPE '\\' OR n.description LIKE ? ESCAPE '\\')`,
-    );
-    const params: (string | number)[] = [this.projectId];
-    for (const w of words) params.push(like(w), like(w), like(w), like(w));
-    const first = words[0].replace(/[%_\\]/g, (c) => `\\${c}`);
-    params.push(`${first}%`, `%${first}%`, MAX_SEARCH_HITS);
+    const escape = (w: string) => w.replace(/[%_\\]/g, (c) => `\\${c}`);
+    const like = (column: string) => `IFNULL(${column} LIKE ? ESCAPE '\\', 0)`;
+    // A box matches if any word does. Each word counts once, however many columns it is in.
+    const anyColumn = `(${like('n.name')} OR ${like('n.route_path')} OR ${like('n.symbol_key')} OR ${like('n.description')})`;
+    const nameColumn = `(${like('n.name')} OR ${like('n.route_path')})`;
+    const matched = words.map(() => anyColumn).join(' + ');
+    const named = words.map(() => nameColumn).join(' + ');
+    const whole = escape(words.join(' '));
+    const params: (string | number)[] = [];
+    for (const w of words) params.push(...Array<string>(4).fill(`%${escape(w)}%`));
+    for (const w of words) params.push(...Array<string>(2).fill(`%${escape(w)}%`));
+    params.push(this.projectId, whole, `%.${whole}`, `${escape(words[0])}%`, MAX_SEARCH_HITS);
     const rows = this.store.sql.all(
-      `SELECT n.id, n.name, n.kind, n.start_line, n.end_line, n.description, f.path AS file_path
-       FROM nodes n LEFT JOIN files f ON f.id = n.file_id
-       WHERE n.project_id = ? AND n.kind != 'ui_helper' AND ${conditions.join(' AND ')}
-       ORDER BY CASE WHEN n.name LIKE ? ESCAPE '\\' THEN 0 WHEN n.name LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, length(n.name), n.name
+      `SELECT * FROM (
+         SELECT n.id, n.name, n.kind, n.start_line, n.end_line, n.description, n.route_path, f.path AS file_path,
+           ${matched} AS matched, ${named} AS named, n.project_id
+         FROM nodes n LEFT JOIN files f ON f.id = n.file_id
+       ) WHERE project_id = ? AND kind != 'ui_helper' AND matched > 0
+       ORDER BY CASE WHEN name LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END,
+         matched DESC, named DESC, CASE WHEN name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, length(name), name
        LIMIT ?`,
       params,
     ) as Record<string, string | number | null>[];
@@ -97,7 +106,7 @@ export class MapTools {
       const desc = oneLine(r.description as string | null);
       return `${r.id} | ${r.kind} | ${r.name}${loc ? ` | ${loc}` : ''}${desc ? `\n    ${desc}` : ''}`;
     });
-    const more = rows.length >= MAX_SEARCH_HITS ? `\n(first ${MAX_SEARCH_HITS} shown; use more words to narrow it)` : '';
+    const more = rows.length >= MAX_SEARCH_HITS ? `\n(the best ${MAX_SEARCH_HITS} shown; use more specific words to narrow it)` : '';
     return ok(`${lines.join('\n')}${more}`);
   }
 
@@ -254,7 +263,46 @@ export class MapTools {
     section('Flows it is part of', detail.flows.map((f) => f.name));
     if (detail.cycleMembers.length) section('In a cycle with', detail.cycleMembers.map((c) => c.name));
     if (out.length === 1) out.push('Nothing else in the map depends on it, and it calls nothing the parser could follow.');
+
+    // Said either way, so that no news isn't read as "safe to change".
+    const covered = new Set([id, ...callers.map((c) => c.id), ...detail.callees.map((c) => c.nodeId)]);
+    const open = this.store.sql.all(
+      `SELECT from_node_id AS id, call_text, call_line FROM unresolved_calls WHERE status = 'open'
+         AND from_node_id IN (SELECT id FROM nodes WHERE project_id = ?) ORDER BY from_node_id, call_line`,
+      [this.projectId],
+    ) as { id: string; call_text: string; call_line: number }[];
+    const here = open.filter((u) => covered.has(u.id));
+    section('Calls the parser could not follow in the code above, so more may depend on this or be reached by it',
+      here.map((u) => `\`${oneLine(u.call_text, 60)}\` in ${label(u.id)}, line ${u.call_line}`));
+    if (here.length === 0) out.push('The parser followed every call it found in the code above.');
+    const elsewhere = open.length - here.length;
+    if (elsewhere) out.push(`${elsewhere} ${elsewhere === 1 ? 'call' : 'calls'} elsewhere couldn't be followed; any could be a caller.`);
     return ok(out.join('\n'));
+  }
+
+  // ---- map_show ----
+
+  /** Draws a path through the map, step by step. Only the display changes. */
+  show(title: string, steps: { node_id: string; note: string }[]): ToolOutput {
+    if (!title.trim()) return err('title is required.');
+    if (steps.length === 0) return err('a walkthrough needs at least one step.');
+    const request: WalkthroughRequest = { title: title.trim(), steps: steps.map((s) => ({ nodeId: s.node_id, note: s.note.trim() })) };
+    const shown = resolveWalkthrough(this.reader, this.projectId, request);
+    const unknown = shown.steps.filter((s) => !s.onMap).map((s) => s.nodeId);
+    if (unknown.length) return err(`these IDs are not boxes on the map: ${unknown.join(', ')}. Use map_search to find the right ones.`);
+    this.display({ ...request, steps: shown.steps.map((s) => ({ nodeId: s.nodeId, note: s.note, name: s.name })) });
+    const lines = shown.steps.map((s, i) => {
+      const mark =
+        s.link === 'unconfirmed'
+          ? ' [not confirmed by the parser: no arrow on the map joins it to an earlier step]'
+          : s.link === 'inferred'
+            ? ' [joined by an arrow the AI inferred]'
+            : s.via.length
+              ? ` [called through ${s.via.join(' → ')}]`
+              : '';
+      return `${i + 1}. ${s.name}${mark}`;
+    });
+    return ok(`The walkthrough "${shown.title}" is on the map.\n${lines.join('\n')}`);
   }
 
   // ---- map_changes ----

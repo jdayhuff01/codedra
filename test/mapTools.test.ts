@@ -50,7 +50,27 @@ describe('map_search', () => {
     expect(byName.content).toMatch(/\| method \| \S*createOrder/);
   });
 
-  it('needs every word to match, and says so when nothing does', () => {
+  it('returns partial matches, the ones matching more words first', () => {
+    const ids = (query: string) => tools.search(query).content.split('\n').filter((l) => l.includes(' | ')).map((l) => l.split(' | ')[0]);
+    // Nothing matches "zebra": the other word still finds the box.
+    expect(ids('createOrder zebra')).toContain(nodeId('createOrder'));
+    // cancelOrder matches both words, createOrder only one.
+    const found = ids('cancel order');
+    expect(found.indexOf(nodeId('cancelOrder'))).toBeGreaterThanOrEqual(0);
+    expect(found.indexOf(nodeId('cancelOrder'))).toBeLessThan(found.indexOf(nodeId('createOrder')));
+  });
+
+  it('puts a name match above a description-only match, and an exact name first', () => {
+    store.sql.run("UPDATE nodes SET description = 'Uses verifyToken to check who is asking.' WHERE id = ?", [nodeId('createOrder')]);
+    const lines = tools.search('verifyToken').content.split('\n').filter((l) => l.includes(' | '));
+    expect(lines[0]).toContain(`${nodeId('verifyToken')} |`);
+    expect(lines.findIndex((l) => l.includes(nodeId('createOrder')))).toBeGreaterThan(0);
+    // An exact name stays first even against a box matching more words.
+    expect(tools.search('charge').content.split('\n')[0]).toContain('charge');
+    store.sql.run('UPDATE nodes SET description = NULL WHERE id = ?', [nodeId('createOrder')]);
+  });
+
+  it('says so when no word matches anything', () => {
     expect(tools.search('order service').content).toBeDefined();
     expect(tools.search('zzzz-nothing-called-this').content).toMatch(/No boxes match/);
     expect(tools.search('   ').isError).toBe(true);
@@ -175,5 +195,21 @@ describe('map_changes', () => {
 describe('the system prompt summary', () => {
   it('has something to say even before grouping has run', () => {
     expect(tools.summary()).toBeTruthy();
+  });
+});
+
+describe('map_impact and calls the parser could not follow', () => {
+  it('lists the ones in the code it covers, and says so when there are none', () => {
+    const target = nodeId('createOrder');
+    expect(tools.impact(target).content).toContain('The parser followed every call it found');
+    store.sql.run(
+      `INSERT INTO unresolved_calls (id, project_id, from_node_id, call_line, call_text, reason, status)
+       SELECT 'u1', ?, n.id, 12, 'handlers[name](order)', 'dynamic_target', 'open' FROM nodes n WHERE n.id = ?`,
+      [projectId, target],
+    );
+    const r = tools.impact(target).content;
+    expect(r).toContain('Calls the parser could not follow in the code above');
+    expect(r).toContain('`handlers[name](order)`');
+    store.sql.run("DELETE FROM unresolved_calls WHERE id = 'u1'");
   });
 });

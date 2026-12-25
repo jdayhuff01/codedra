@@ -55,8 +55,8 @@ const COMMAND_SHELL =
 const DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: 'map_search',
-    description: 'Search CodedraMap for routes, functions, screens and tables by name, route path or words in their descriptions. Returns box IDs for the other map tools. Usually the fastest way to find the code a request is about.',
-    properties: { query: text('Words that must all appear, e.g. "cancel order".') },
+    description: 'Search CodedraMap for routes, functions, screens and tables by name, route path or words in their descriptions. Boxes matching more of the words come first. If what you want is missing, search again with related terms: for "login" try "sign in", "auth" and "session". Returns box IDs for the other map tools. Usually the fastest way to find the code a request is about.',
+    properties: { query: text('A few words, e.g. "cancel order". Not every word has to match.') },
     required: ['query'],
     readOnly: true,
   },
@@ -86,6 +86,16 @@ const DEFINITIONS: readonly ToolDefinition[] = [
     description: "How the map differs from the user's branch on GitHub, from your edits and theirs: boxes added, changed and removed, and arrows added and removed, with their IDs. Use it to check that your change reaches what you meant it to.",
     properties: {},
     required: [],
+    readOnly: true,
+  },
+  {
+    name: 'map_show',
+    description: "Show the user how something works, on the map: it zooms to these boxes, fades the rest and numbers the steps, with your note beside each. Use it when they ask how something works. Follow the calls the map and the code show: a step with no arrow to or from an earlier step is marked \"not confirmed by the parser\". It changes only what is displayed.",
+    properties: {
+      title: text('A few words, e.g. "Placing an order".'),
+      steps: list('The steps in order. A box may appear more than once.', object('One step.', { node_id: text('A box ID.'), note: text('One plain sentence: what happens here and what data is passed.') }, ['node_id', 'note'])),
+    },
+    required: ['title', 'steps'],
     readOnly: true,
   },
   {
@@ -275,10 +285,9 @@ export interface ToolHandlers {
   map: MapTools;
 }
 
-/** Runs a file or map tool. `run_command` needs the user's permission first, so the loop handles it. */
-export async function runTool(name: string, input: Record<string, unknown>, { files, map }: ToolHandlers): Promise<ToolOutput> {
+/** Runs one of the map tools that only read or display, or returns null. The MCP server runs these too. */
+export function runMapTool(name: string, input: Record<string, unknown>, map: MapTools): ToolOutput | null {
   const str = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : '');
-  const num = (key: string) => (typeof input[key] === 'number' ? (input[key] as number) : null);
   switch (name) {
     case 'map_search':
       return map.search(str('query'));
@@ -290,6 +299,20 @@ export async function runTool(name: string, input: Record<string, unknown>, { fi
       return map.impact(str('id'));
     case 'map_changes':
       return map.changes();
+    case 'map_show':
+      return map.show(str('title'), input.steps as { node_id: string; note: string }[]);
+    default:
+      return null;
+  }
+}
+
+/** Runs a file or map tool. `run_command` needs the user's permission first, so the loop handles it. */
+export async function runTool(name: string, input: Record<string, unknown>, { files, map }: ToolHandlers): Promise<ToolOutput> {
+  const str = (key: string) => (typeof input[key] === 'string' ? (input[key] as string) : '');
+  const num = (key: string) => (typeof input[key] === 'number' ? (input[key] as number) : null);
+  const fromMap = runMapTool(name, input, map);
+  if (fromMap) return fromMap;
+  switch (name) {
     case 'read_file':
       return files.readFile(str('path'), num('start_line'), num('end_line'));
     case 'list_dir':
@@ -322,6 +345,8 @@ export function toolTitle(name: string, input: unknown): string {
       return 'Check what a change would affect';
     case 'map_changes':
       return 'Check the changes on the map';
+    case 'map_show':
+      return `Walk through "${v('title')}" on the map`;
     case 'map_add_link':
       return 'Add an arrow to the map';
     case 'map_set_description':

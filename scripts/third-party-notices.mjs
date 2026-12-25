@@ -34,6 +34,12 @@ const PACKAGES = [
   '@stablelib/base64',
   'fast-sha256',
   'standardwebhooks',
+  '@modelcontextprotocol/server',
+  '@modelcontextprotocol/core',
+  '@modelcontextprotocol/node',
+  'zod',
+  'hono',
+  '@hono/node-server',
 ];
 
 const GRAMMARS = [
@@ -47,6 +53,19 @@ const GRAMMARS = [
     files: 'tree-sitter-gdscript.wasm',
     url: 'https://github.com/PrestonKnopp/tree-sitter-gdscript',
   },
+];
+
+/**
+ * Copied into @modelcontextprotocol/server's own files, so they aren't in node_modules. Their licenses
+ * are kept in scripts/licenses/, copied from each published package.
+ */
+const VENDORED = [
+  { name: 'ajv', license: 'MIT', url: 'https://github.com/ajv-validator/ajv' },
+  { name: 'ajv-formats', license: 'MIT', url: 'https://github.com/ajv-validator/ajv-formats' },
+  { name: 'content-type', license: 'MIT', url: 'https://github.com/jshttp/content-type' },
+  { name: 'fast-deep-equal', license: 'MIT', url: 'https://github.com/epoberezkin/fast-deep-equal' },
+  { name: 'fast-uri', license: 'BSD-3-Clause', url: 'https://github.com/fastify/fast-uri' },
+  { name: 'json-schema-traverse', license: 'MIT', url: 'https://github.com/epoberezkin/json-schema-traverse' },
 ];
 
 /** Packages published without a LICENSE file: the package whose license text they share. */
@@ -90,6 +109,11 @@ for (const name of PACKAGES) {
   const text = licenseText(dir) ?? keptLicense(name) ?? (LICENSE_FROM[name] ? licenseText(path.join('node_modules', LICENSE_FROM[name])) : null);
   if (!text) throw new Error(`${name}: no LICENSE file found`);
   sections.push({ title: `${name} ${pkg.version}`, license: pkg.license, url: repoUrl(pkg), note: NOTES[name], text });
+}
+for (const v of VENDORED) {
+  const text = keptLicense(v.name);
+  if (!text) throw new Error(`${v.name}: no license kept in scripts/licenses/`);
+  sections.push({ title: v.name, license: v.license, url: v.url, note: 'Included in @modelcontextprotocol/server.', text });
 }
 const previous = existsSync('THIRD_PARTY_NOTICES.md') ? readFileSync('THIRD_PARTY_NOTICES.md', 'utf8') : '';
 for (const g of GRAMMARS) {

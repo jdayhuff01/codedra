@@ -1637,3 +1637,129 @@ button.agent-step:hover:not(:disabled) {
   text-align: left;
   overflow-wrap: anywhere;
 }
+
+/* ---- walkthroughs (map_show) ---- */
+
+.map-walkthrough {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 180px);
+  padding: 10px;
+  background: var(--vscode-editorWidget-background);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.map-walkthrough h3 {
+  margin: 0;
+  font-size: 1em;
+  overflow-wrap: anywhere;
+}
+
+.map-walkthrough-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-walkthrough ol {
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.map-walkthrough li button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 6px;
+  text-align: left;
+  color: var(--vscode-foreground);
+  background: transparent;
+  border: 1px solid transparent;
+}
+
+.map-walkthrough li button:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.map-walkthrough li button.current {
+  border-color: var(--vscode-focusBorder);
+  background: var(--vscode-list-hoverBackground);
+}
+
+.map-walkthrough-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.map-walkthrough-text em {
+  color: var(--vscode-editorWarning-foreground, #d29922);
+  font-size: 0.85em;
+}
+
+/* The legend opens over the walkthrough, not under it. */
+.map-walkthrough ~ .map-legend { z-index: 6; }
+
+/* A box whose step no arrow joins to an earlier one. */
+.react-flow__node.fm-unconfirmed::after {
+  content: 'not confirmed by the parser';
+  position: absolute;
+  top: 100%;
+  left: 0;
+  padding: 0 6px;
+  border: 1px dashed var(--vscode-editorWarning-foreground, #d29922);
+  border-radius: 4px;
+  background: var(--vscode-editor-background);
+  color: var(--vscode-editorWarning-foreground, #d29922);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* ---- what Update is doing ---- */
+
+.map-update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--vscode-editorWidget-background);
+}
+
+.map-update.failed {
+  color: var(--vscode-editorWarning-foreground, #d29922);
+}
+
+.map-update button {
+  margin-left: auto;
+}
+
+.map-update-spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--vscode-focusBorder);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: map-update-spin 0.9s linear infinite;
+}
+
+@keyframes map-update-spin {
+  to { transform: rotate(360deg); }
+}
+
+body.vscode-reduce-motion .map-update-spinner { animation: none; }
+@media (prefers-reduced-motion: reduce) { .map-update-spinner { animation: none; } }

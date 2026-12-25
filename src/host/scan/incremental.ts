@@ -39,7 +39,7 @@ export interface UpdaterOptions {
   onState?: (state: 'updating' | 'idle') => void;
   /** An update started by a file change failed. */
   onError?: (err: unknown) => void;
-  /** Progress of the LLM stages of an Update. */
+  /** Progress of the LLM stages of an Update. A stage starting is reported with a total of 0. */
   onProgress?: (stage: ScanStage, done: number, total: number) => void;
   debounceMs?: number;
 }
@@ -195,7 +195,10 @@ export class IncrementalUpdater {
           scope: 'everything',
           approvalLimit: this.o.approvalLimit(),
           confirm: this.o.confirm,
-          onStage: (stage) => store.updateScan(scan.id, { stage }),
+          onStage: (stage) => {
+            store.updateScan(scan.id, { stage });
+            this.o.onProgress?.(stage, 0, 0);
+          },
           onProgress: (stage, done, total) => this.o.onProgress?.(stage, done, total),
         });
         emit('map.updated', { changedNodeIds: [], removedNodeIds: [] });

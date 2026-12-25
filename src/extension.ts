@@ -16,6 +16,9 @@ import { Parsers } from './host/parser/treeSitter';
 import type { DefinitionLookup } from './host/resolve/callResolver';
 import { RoutesTreeProvider } from './host/routesTree';
 import { createRouter, type UiActions, type WorkspaceServices } from './host/router';
+import { McpConnection } from './host/mcp/connection';
+import { updateOutcome } from './host/scan/updateOutcome';
+import { Walkthroughs } from './host/walkthrough';
 import { IncrementalUpdater } from './host/scan/incremental';
 import type { ParseCache } from './host/scan/parserMap';
 import { ScanService } from './host/scan/scanService';
@@ -35,6 +38,7 @@ const DB_FILE = 'codedra.db';
 
 let workspace: WorkspaceServices | null = null;
 let parsers: Promise<Parsers> | null = null;
+let mcp: McpConnection | null = null;
 
 export function activate(context: vscode.ExtensionContext): void {
   // Projects mapped when Codedra was called FlowMap: carry their `.flowmap/` folder over.
@@ -51,8 +55,13 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const hooks: WorkspaceHooks = {
     emit,
+    revealMap: () => show('map'),
     excludes: () => context.workspaceState.get<string[]>(LAST_EXCLUDE_KEY, []),
     confirm: async (count) => {
+      if (describing.running) {
+        describing.detail = 'Waiting for you to answer the VS Code notification…';
+        broadcastDescriptionsState();
+      }
       const choice = await vscode.window.showInformationMessage(
         `Codedra: ${count} descriptions need updating after your changes (your limit is ${settings.approvalLimit()}). Update them now?`,
         'Update',
@@ -69,6 +78,11 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onUpdaterProgress: (stage, done, total) => {
       describing.detail = stageText(stage, done, total);
+      broadcastDescriptionsState();
+    },
+    onLlmRetry: (message) => {
+      if (!describing.running) return;
+      describing.detail = message;
       broadcastDescriptionsState();
     },
   };
@@ -149,7 +163,8 @@ export function activate(context: vscode.ExtensionContext): void {
       return;
     }
     describing.running = true;
-    describing.detail = 'Starting…';
+    describing.detail = 'Checking for changed files…';
+    let outcome: DescriptionsState['outcome'] = null;
     broadcastDescriptionsState();
     refreshStatus();
     try {
@@ -160,25 +175,22 @@ export function activate(context: vscode.ExtensionContext): void {
           const report = setInterval(() => describing.detail && progress.report({ message: describing.detail }), 500);
           try {
             const result = await w.updater.updateDescriptions();
-            const llm = result?.llm;
-            if (llm?.skipped === 'declined') return;
-            const parts = [
-              llm?.described ? `${llm.described} described` : '',
-              llm?.keptByReview ? `${llm.keptByReview} checked and still accurate` : '',
-              llm?.flowsSummarized ? `${llm.flowsSummarized} flow summaries` : '',
-            ].filter(Boolean);
-            void vscode.window.showInformationMessage(parts.length ? `Codedra: ${parts.join(', ')}.` : 'Codedra: everything was already up to date.');
+            // Null: there was nothing it could run on (a full scan had started, or the map is empty).
+            if (!result) return;
+            outcome = updateOutcome(result.llm, w.reader.staleCount(w.project.id));
+            void vscode.window.showInformationMessage(`Codedra: ${outcome.message}`);
           } finally {
             clearInterval(report);
           }
         },
       );
     } catch (err) {
+      outcome = { message: `Update failed: ${err instanceof Error ? err.message : String(err)}`, failed: true };
       hooks.onUpdaterError(err);
     } finally {
       describing.running = false;
       describing.detail = null;
-      broadcastDescriptionsState();
+      broadcast('descriptions.state', { ...descriptionsState(), outcome });
       refreshStatus();
     }
   };
@@ -292,6 +304,13 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const router = createRouter(settings, ws, ui);
+  mcp = new McpConnection(context, ws, () => selection, claudeAvailable);
+  context.subscriptions.push(
+    mcp,
+    vscode.commands.registerCommand('codedra.connectClaudeCode', () => mcp?.connect()),
+    vscode.workspace.onDidChangeConfiguration((e) => e.affectsConfiguration('codedra.mcp.enabled') && void mcp?.sync()),
+  );
+  void mcp.sync();
   const inspector = new InspectorViewProvider(context.extensionUri, router);
 
   const hasMap = () => {
@@ -406,11 +425,14 @@ const IGNORED_PATH = /\/(node_modules|\.git|\.venv|venv|__pycache__|site-package
 
 interface WorkspaceHooks {
   emit: <T extends EventType>(type: T, payload: EventMap[T]) => void;
+  revealMap: () => void;
   excludes: () => string[];
   confirm: (count: number) => Promise<boolean>;
   onUpdaterState: (state: 'updating' | 'idle') => void;
   onUpdaterError: (err: unknown) => void;
   onUpdaterProgress: (stage: ScanStage, done: number, total: number) => void;
+  /** A call to Anthropic failed or got no reply, and is being made again. */
+  onLlmRetry: (message: string) => void;
 }
 
 function stageText(stage: ScanStage, done: number, total: number): string {
@@ -422,6 +444,9 @@ function stageText(stage: ScanStage, done: number, total: number): string {
       return `Linking calls the parser couldn't follow${count}…`;
     case 'reviewing':
       return 'Checking what the changes affect…';
+    case 'validating':
+    case 'analyzing':
+      return 'Rebuilding the flows…';
     case 'describing':
       return `Describing${count}…`;
     case 'grouping':
@@ -432,6 +457,9 @@ function stageText(stage: ScanStage, done: number, total: number): string {
 }
 
 export function deactivate(): void {
+  // The server reads the workspace's database, so it goes first.
+  mcp?.dispose();
+  mcp = null;
   closeWorkspace();
 }
 
@@ -455,7 +483,7 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
   const loadParsers = () => (parsers ??= Parsers.load(vscode.Uri.joinPath(context.extensionUri, 'dist', 'grammars').fsPath));
   const llmSetup = async () => {
     const apiKey = await settings.getApiKey();
-    return apiKey ? { transport: LlmClient.anthropicTransport(apiKey), models: settings.get().models } : null;
+    return apiKey ? { transport: LlmClient.anthropicTransport(apiKey, hooks.onLlmRetry), models: settings.get().models } : null;
   };
 
   const scans = new ScanService({
@@ -497,7 +525,9 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
     emit: hooks.emit,
     parser: { load: loadParsers, exclude: hooks.excludes, maxFileSizeBytes: () => settings.maxFileSizeBytes() },
   });
+  const walkthroughs = new Walkthroughs(reader, project.id, hooks.emit, hooks.revealMap);
   const agent = new AgentService({
+    walkthroughs,
     store,
     projectId: project.id,
     projectName: project.name,
@@ -522,7 +552,7 @@ function openWorkspace(context: vscode.ExtensionContext, settings: SettingsServi
     },
   });
   agent.init();
-  workspace = { store, reader, project, scans, updater, agent, changes };
+  workspace = { store, reader, project, scans, updater, agent, changes, walkthroughs };
   void changes.refresh();
   return workspace;
 }

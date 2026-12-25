@@ -494,7 +494,7 @@ export interface RequestMap {
    * end, or one database's schema.
    */
   'map.getGraph': {
-    payload: { routeId?: string | null; groupId?: string | null; view?: 'screens' | null; screenId?: string | null; databaseId?: string | null };
+    payload: { routeId?: string | null; groupId?: string | null; view?: 'screens' | 'combined' | null; screenId?: string | null; databaseId?: string | null };
     result: MapGraph;
   };
   'map.getGroups': { payload: void; result: GroupsOverview };
@@ -544,6 +544,9 @@ export interface RequestMap {
   /** The plan the map is showing, if any. */
   'plan.getOverlay': { payload: void; result: PlanOverlay | null };
   'plan.hide': { payload: void; result: void };
+  /** The walkthrough the map is showing, checked against the map as it is now. */
+  'walkthrough.get': { payload: void; result: Walkthrough | null };
+  'walkthrough.close': { payload: void; result: void };
   /** A message to a session. While the agent is working it is added at its next turn. */
   'agent.send': { payload: { sessionId: string; text: string }; result: void };
   'agent.stop': { payload: { sessionId: string }; result: void };
@@ -602,6 +605,7 @@ export interface EventMap {
   'agent.updated': { sessionId: string };
   /** The plan on the map changed (a new plan, a step ticked, or it was hidden). */
   'plan.overlay': PlanOverlay | null;
+  'walkthrough.overlay': Walkthrough | null;
   'change.overlay': ChangeOverlay | null;
 }
 
@@ -670,6 +674,34 @@ export interface PlanOverlay {
   focusStep: number | null;
   /** Goes up each time the user asks to look at a step, so asking twice works. */
   focusSeq: number;
+}
+
+export interface WalkthroughStep {
+  nodeId: string;
+  name: string;
+  /** What happens at this step, in the agent's words. */
+  note: string;
+  /** False once a rescan has removed the box. */
+  onMap: boolean;
+  /**
+   * How an arrow on the map joins it to an earlier step: found in the code, inferred by the AI, or not at
+   * all ("unconfirmed"). The first step has nothing to join.
+   */
+  link: 'start' | 'parser' | 'inferred' | 'unconfirmed';
+  /** Components a screen's call goes through, when that is what joins it. */
+  via: string[];
+}
+
+/** An explanation drawn on the map (map_show): a path through it, step by step. */
+export interface Walkthrough {
+  /** Goes up with each one shown. */
+  id: number;
+  title: string;
+  steps: WalkthroughStep[];
+  /** The boxes to light: the steps' and any components between them. */
+  boxIds: string[];
+  /** Some of them are screens or components. */
+  withScreens: boolean;
 }
 
 /** What the agent is waiting for. */
@@ -782,6 +814,8 @@ export interface DescriptionsState {
   running: boolean;
   /** While running: what it's doing, e.g. "Describing 4 of 12". */
   detail: string | null;
+  /** How an Update that just ended went. Sent once, when it ends. */
+  outcome?: { message: string; failed: boolean } | null;
 }
 
 export type EventType = keyof EventMap;

@@ -106,7 +106,50 @@ On the map:
 - **Groups** is the starting view: screens on the left, feature groups in the middle, databases on the right, with arrows for the calls between them.
 - **Click a box once** to see its description and light up everything connected to it. **Click it again** to zoom in: a group opens, a screen shows end to end, a route shows its flow, a database shows its tables, and any other box (a table included) shows everything connected to it. **← Back** returns. Double-click opens the code.
 - The **Inspector** in the sidebar shows the selected box: description, inputs and outputs, callers and callees, the flows it's part of, and its code.
-- Saving a file updates the map's structure straight away. **Update** describes what's new or changed; **Rescan** scans the whole workspace again.
+- Saving a file updates the map's structure straight away. **Update** describes what's new or changed, and a line under the toolbar shows each step and then how it went; **Rescan** scans the whole workspace again.
+
+## Walkthroughs
+
+Ask the agent how something works ("How does placing an order work?") and it answers on the map as well as in chat. It opens the map, lights the path, fades everything else, numbers the steps and runs dots along the arrows. A panel lists each step with a short note: pick one, or use **Back** and **Next** (or the left and right arrow keys), and **Close** (or Escape) to get your map back.
+
+The steps are checked against the map, without an AI call:
+- A step that no arrow joins to an earlier one is marked **not confirmed by the parser**. No arrow is drawn for it.
+- A link the AI inferred is labelled as inferred.
+- A screen's call made from inside one of its components is shown through that component.
+
+While a walkthrough is open, plan and change highlighting are hidden. A walkthrough only changes what's displayed, so it works in plan mode and needs no approval. It isn't saved: reloading VS Code closes it. Sessions started before this version don't have the tool, so start a new one.
+
+## Using the map from Claude Code (MCP)
+
+While VS Code is open, Claude Code and other MCP clients on the same computer can read the map and show walkthroughs on it. It is off until you turn it on.
+
+1. Open the project in VS Code and scan it.
+2. Run **Codedra: Connect Claude Code**. It turns on `codedra.mcp.enabled`, starts the server, and either sets Claude Code up for this folder or copies the command so you can.
+3. Start a new Claude Code session in the folder (or run `/mcp` in an open one) and ask, for example, "Use Codedra to show me how placing an order works."
+
+The copied command looks like this:
+
+```sh
+claude mcp add --transport http codedra http://127.0.0.1:<port>/mcp --header "Authorization: Bearer <token>"
+```
+
+| Tool | What it gives |
+|---|---|
+| `map_search` | Boxes matching a few words |
+| `map_get_node` | One box: what it does, where its code is, what calls it and what it calls |
+| `map_get_flow` | A route's flow, step by step |
+| `map_impact` | What a change could affect, and the calls the parser couldn't follow there |
+| `map_changes` | How the map differs from your branch on GitHub |
+| `map_get_selection` | The box you have selected on the map |
+| `map_show` | A walkthrough on the map |
+
+None of them edits files, runs commands, changes the map or makes an AI call.
+
+**What a connected agent can see:** the names and kinds of boxes, file paths and line numbers, function signatures, the text of calls (short pieces of your code), descriptions with their inputs and outputs, database tables and columns, feature groups, screens and their actions, and what has changed. Whole files aren't sent, though the agent may be able to read them itself. Text that looks like an API key is blanked. Whatever the agent reads goes to the model it uses.
+
+**Security:** the server listens only on `127.0.0.1`, needs a random token on every request and refuses requests from web pages. The token is kept in VS Code's secret storage; Claude Code keeps its copy in its own settings in your home folder, not in the repo. Don't share the command or commit it. To stop the server, turn off `codedra.mcp.enabled`.
+
+**Restarts and windows:** each project keeps its own port and token, so the connection still works after VS Code restarts. If Claude Code lost it while VS Code was closed, run `/mcp` and reconnect. Each window serves its own project (the first folder, in a multi-root workspace), so several can be open at once. If another program has taken the port, Codedra moves to a new one and asks you to connect again. With no scan yet, the tools say so.
 
 ## The `.codedra` folder
 
@@ -122,7 +165,7 @@ The map itself is stored in VS Code's workspace storage, not in your repo.
 
 ## Cost and privacy
 
-- The parser map costs nothing and never leaves your machine.
+- The parser map costs nothing and never leaves your machine, unless you connect an agent to it (see above).
 - Descriptions use your own Anthropic API key, stored in VS Code's secret storage. To write them, Codedra sends the code of each function (with its callers, callees and the app brief) to Anthropic's API, and nowhere else. Each function is described once, and again only when its code changes. Grouping is one call per scan for new routes.
 - Files that may hold secrets (`.env`, keys, certificates) are never read or sent.
 - Codedra collects no usage data.
@@ -155,6 +198,7 @@ Other scripts:
 | Folder | Contents |
 |---|---|
 | `src/extension.ts` | Activation, commands, file watchers |
+| `src/host/mcp/` | The MCP server for other agents |
 | `src/host/indexer/` | Walks the workspace, applies ignore rules, detects frameworks |
 | `src/host/parser/` | Tree-sitter extraction for JavaScript, TypeScript, Python and GDScript |
 | `src/host/resolve/` | Call resolution, route detection, databases and services |

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (Preview)
+
+- Walkthroughs: ask the agent how something works and it shows the path on the map, with numbered steps, a note for each and arrows that flow. Steps the map can't confirm are marked. Start a new agent session to use it.
+- Claude Code and other MCP clients can now use the map while VS Code is open, and show walkthroughs on it. It's off by default: run **Codedra: Connect Claude Code**.
+- **Update** now shows on the map what it's doing, step by step, and how it went.
+- A description call with no reply is now given up after a minute or two and three tries, not five tries of five minutes. The map says when it's retrying and why it failed.
+- Impact checks list the calls the parser couldn't follow, so no news isn't read as safe.
+- The agent's map search also returns partial matches, best first, so it finds code under a different name than you used.
+
 ## 0.5.0 (Preview)
 
 - Dots flow along the arrows to show which way a request goes: through a whole route flow, and along whatever lights up when you click a box. They're hidden when reduced motion is on.

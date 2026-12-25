@@ -15,7 +15,7 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit } from '../../../src/shared/protocol';
+import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit, Walkthrough } from '../../../src/shared/protocol';
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { arrowMarks, changeMarks, changeShape, changesInGroup, diffPathOf, groupCounts, withChange } from '../map/change';
@@ -37,9 +37,11 @@ import {
   type GroupFlowNode,
   type ScreenBoxFlowNode,
 } from '../map/GroupNode';
-import { KIND_LABEL, nodeSize, tableSize } from '../map/kinds';
+import { isFrontendKind, KIND_LABEL, nodeSize, tableSize } from '../map/kinds';
 import { PlannedNode, plannedNodes, planSteps, stepIds } from '../map/plan';
 import { TableNode, type TableFlowNode } from '../map/TableNode';
+import { UpdateStatus } from '../map/UpdateStatus';
+import { WalkthroughPanel } from '../map/WalkthroughPanel';
 import { onEvent, request } from '../rpc';
 
 // Not 'group': React Flow has a built-in node type with that name and its own styling.
@@ -56,12 +58,17 @@ type View =
   /** One database's tables and how they link (Database Schema plan). */
   | { kind: 'schema'; id: string }
   /** One box and everything connected to it: what leads to it and what it calls. */
-  | { kind: 'focus'; id: string };
+  | { kind: 'focus'; id: string }
+  /** The walkthrough with this number, on every box it could pass through. */
+  | { kind: 'walkthrough'; id: string };
+
+/** Keeps what's fitted clear of the walkthrough panel on the right. */
+const BESIDE_PANEL = { top: '50px', bottom: '50px', left: '50px', right: '340px' } as const;
 
 const encode = (v: View) => ('id' in v ? `${v.kind}:${v.id}` : v.kind);
 const decode = (s: string): View => {
   const [kind, id] = s.split(/:(.*)/);
-  if (kind === 'group' || kind === 'route' || kind === 'screen' || kind === 'schema' || kind === 'focus') return { kind, id };
+  if (kind === 'group' || kind === 'route' || kind === 'screen' || kind === 'schema' || kind === 'focus' || kind === 'walkthrough') return { kind, id };
   return kind === 'groups' ? { kind: 'groups' } : kind === 'screens' ? { kind: 'screens' } : { kind: 'all' };
 };
 
@@ -140,11 +147,21 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [legend, setLegend] = useState(false);
+  const descriptions = useDescriptionsState();
   const [reloadKey, setReloadKey] = useState(0);
   /** Node to centre on once the current layout is on screen. */
   const centreOn = useRef<string | null>(null);
   /** The box last clicked on the map itself: selecting it doesn't move the view. */
   const clicked = useRef<string | null>(null);
+  /** The walkthrough on the map (map_show). While it's open, it alone decides what's lit and faded. */
+  const [walkthrough, setWalkthrough] = useState<Walkthrough | null>(null);
+  /** Its step being looked at, from 0. */
+  const [step, setStep] = useState<number | null>(null);
+  /** The view to go back to when it closes. */
+  const beforeWalkthrough = useRef<View | null>(null);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const walkthroughBoxes = walkthrough?.boxIds.join() ?? '';
   /** The agent's plan, while it's shown on the map. */
   const [plan, setPlan] = useState<PlanOverlay | null>(null);
   /** The plan step whose boxes are lit; clicking the map puts it out. */
@@ -156,7 +173,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   /** What differs from the branch on GitHub, drawn on top of the map unless its box is unticked. */
   const [change, setChange] = useState<ChangeOverlay | null>(null);
   const [showChange, setShowChange] = useState(true);
-  const diff = showChange ? change?.diff ?? null : null;
+  const diff = showChange && !walkthrough ? change?.diff ?? null : null;
   const diffRef = useRef(diff);
   diffRef.current = diff;
   const shape = diff ? changeShape(diff) : '';
@@ -181,13 +198,54 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     );
   }, [reloadKey]);
 
+  // Also asked for on opening, and after a rescan (which may have removed some of its boxes).
+  useEffect(() => {
+    void request('walkthrough.get').then(setWalkthrough);
+  }, [reloadKey]);
+
+  // A new walkthrough takes over the view; closing it goes back.
+  const walkthroughId = walkthrough?.id ?? null;
+  useEffect(() => {
+    const current = viewRef.current;
+    if (walkthroughId === null) {
+      if (current?.kind !== 'walkthrough') return;
+      setView(beforeWalkthrough.current ?? (groups.length ? { kind: 'groups' } : { kind: 'all' }));
+      return;
+    }
+    if (current?.kind !== 'walkthrough') beforeWalkthrough.current = current;
+    centreOn.current = null;
+    setStep(null);
+    setExpanded(null);
+    setPlanStep(null);
+    setFocused(null);
+    setView({ kind: 'walkthrough', id: String(walkthroughId) });
+  }, [walkthroughId]);
+
+  /** The user moved to another view: the walkthrough is over. */
+  const leaveWalkthrough = () => {
+    if (!walkthrough) return;
+    setWalkthrough(null);
+    void request('walkthrough.close');
+  };
+
   useEffect(() => {
     const offs = [
+      onEvent('walkthrough.overlay', setWalkthrough),
       onEvent('scan.completed', () => setReloadKey((k) => k + 1)),
       onEvent('map.updated', () => setReloadKey((k) => k + 1)),
-      onEvent('map.focusRoute', ({ routeId }) => setView({ kind: 'route', id: routeId })),
-      onEvent('map.focusScreen', ({ screenId }) => setView({ kind: 'screen', id: screenId })),
-      onEvent('map.focusDatabase', ({ databaseId }) => setView({ kind: 'schema', id: databaseId })),
+      onEvent('map.focusRoute', ({ routeId }) => {
+        // Asking for something else ends a walkthrough.
+        void request('walkthrough.close');
+        setView({ kind: 'route', id: routeId });
+      }),
+      onEvent('map.focusScreen', ({ screenId }) => {
+        void request('walkthrough.close');
+        setView({ kind: 'screen', id: screenId });
+      }),
+      onEvent('map.focusDatabase', ({ databaseId }) => {
+        void request('walkthrough.close');
+        setView({ kind: 'schema', id: databaseId });
+      }),
       onEvent('plan.overlay', setPlan),
       onEvent('change.overlay', setChange),
       onEvent('selection.changed', ({ nodeId }) => {
@@ -331,19 +389,31 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           ),
         };
       } else {
+        const walk = view.kind === 'walkthrough' ? walkthrough : null;
         let graph = await request('map.getGraph', {
           routeId: view.kind === 'route' ? view.id : null,
           groupId: view.kind === 'group' ? view.id : null,
-          view: view.kind === 'screens' ? 'screens' : null,
+          view: view.kind === 'screens' ? 'screens' : walk?.withScreens ? 'combined' : null,
           screenId: view.kind === 'screen' ? view.id : null,
         });
+        if (walk) {
+          // What the routes reach and the screens, plus the walkthrough's own boxes wherever they are.
+          const keep = new Set([...visibleGraph(graph, false, true).nodes.map((n) => n.id), ...walk.boxIds]);
+          for (const n of graph.nodes) if (isFrontendKind(n.kind)) keep.add(n.id);
+          const lights = new Set(walk.boxIds);
+          graph = {
+            ...graph,
+            nodes: graph.nodes.filter((n) => keep.has(n.id)),
+            edges: graph.edges.filter((e) => keep.has(e.from) && keep.has(e.to) && (e.kind !== 'navigates' || (lights.has(e.from) && lights.has(e.to)))),
+          };
+        }
         if (view.kind === 'focus') {
           // One box zoomed in: it, everything upstream of it (up to the routes) and everything it calls.
           const around = connected(view.id, graph.edges).nodes;
           around.add(view.id);
           graph = { ...graph, nodes: graph.nodes.filter((n) => around.has(n.id)), edges: graph.edges.filter((e) => around.has(e.from) && around.has(e.to)) };
         }
-        const seen = visibleGraph(graph, showAll || view.kind === 'focus', screenLinks);
+        const seen = visibleGraph(graph, showAll || view.kind === 'focus' || view.kind === 'walkthrough', screenLinks || view.kind === 'walkthrough');
         const open = diffRef.current;
         const visible = open ? { ...withChange(graph, seen, open, view), hidden: seen.hidden } : seen;
         const positions = await layout(visible.nodes, visible.edges);
@@ -370,7 +440,10 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       setLoading(false);
       requestAnimationFrame(() => {
         const target = centreOn.current;
-        if (target && next.nodes.some((n) => n.id === target)) focusNode(target);
+        if (view.kind === 'walkthrough' && walkthrough) {
+          centreOn.current = null;
+          void flow.fitView({ nodes: walkthrough.boxIds.map((id) => ({ id })), padding: BESIDE_PANEL, maxZoom: 1.1, duration: 250 });
+        } else if (target && next.nodes.some((n) => n.id === target)) focusNode(target);
         else void flow.fitView({ padding: 0.12, duration: 250 });
       });
     })().catch((err: Error) => {
@@ -382,11 +455,11 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     return () => {
       cancelled = true;
     };
-  }, [view, showAll, screenLinks, reloadKey, shape]);
+  }, [view, showAll, screenLinks, reloadKey, shape, walkthroughBoxes]);
 
   // When the selection is something not on screen, switch to a view that has it, then centre on it.
   useEffect(() => {
-    if (!laid || !selected || centreOn.current !== selected) return;
+    if (!laid || !selected || centreOn.current !== selected || view?.kind === 'walkthrough') return;
     if (laid.nodes.some((n) => n.id === selected)) {
       focusNode(selected);
       return;
@@ -425,7 +498,15 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
 
   // Emphasis: the selection and everything connected to it stand out; the rest fades.
   const codeEdges = laid?.mode === 'code' ? laid.edges : null;
-  const lit = useMemo(() => (codeEdges && selected ? connected(selected, codeEdges) : null), [codeEdges, selected]);
+  const lit = useMemo<Highlight | null>(() => {
+    if (walkthrough) {
+      // Its boxes, and the arrows between them.
+      const boxes = new Set(walkthrough.boxIds);
+      return { nodes: boxes, up: boxes, down: boxes };
+    }
+    return codeEdges && selected ? connected(selected, codeEdges) : null;
+  }, [codeEdges, selected, walkthrough]);
+  const currentBox = step === null ? null : walkthrough?.steps[step]?.nodeId ?? null;
   // Groups view: everything linked to the expanded box (for a screen, the groups it reaches).
   const groupFlow = useMemo(() => (laid?.mode === 'groups' && expanded ? linkedTo(expanded, laid.overview) : null), [laid, expanded]);
   /** The expanded box grows to fit (no fixed height), sits above its neighbours, and says what a second click does. */
@@ -444,12 +525,12 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       return laid.nodes.map((n): Node => (n.id === expanded ? grow(n) : { ...n, className: groupFlow.nodes.has(n.id) ? 'fm-lit' : 'fm-dim' }));
     }
     return laid.nodes.map((n) => {
-      const flowNode = { ...n, data: { ...n.data, emphasis: !lit ? 'none' : n.id === selected ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' } } as
+      const flowNode = { ...n, data: { ...n.data, emphasis: !lit ? 'none' : n.id === (walkthrough ? currentBox : selected) ? 'selected' : lit.nodes.has(n.id) ? 'lit' : 'dim' } } as
         | CodeFlowNode
         | TableFlowNode;
       return n.id === expanded ? grow(flowNode) : flowNode;
     });
-  }, [laid, lit, selected, groupFlow, expanded, grow]);
+  }, [laid, lit, selected, groupFlow, expanded, grow, walkthrough, currentBox]);
 
   // The changes on top: boxes marked added, edited, removed or reached by it; counts on groups.
   const changedNodes = useMemo<Node[]>(() => {
@@ -464,6 +545,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
 
   // The plan on top: step numbers on its boxes and groups, placeholders for new ones, one step lit.
   const nodes = useMemo<Node[]>(() => {
+    if (walkthrough) {
+      return changedNodes.map((n): Node => {
+        const numbers = walkthrough.steps.flatMap((s, i) => (s.nodeId === n.id ? [i + 1] : []));
+        if (!numbers.length) return n;
+        const classes = [n.className, walkthrough.steps.some((s) => s.nodeId === n.id && s.link === 'unconfirmed') && 'fm-unconfirmed', n.id === currentBox && 'fm-focused'];
+        return { ...n, className: classes.filter(Boolean).join(' '), data: { ...n.data, planSteps: numbers } };
+      });
+    }
     if (!plan || !laid) return changedNodes;
     const steps = planSteps(plan.plan);
     const badged = changedNodes.map((n): Node => {
@@ -484,7 +573,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       if (n.type === 'code' || n.type === 'table') return { ...n, data: { ...n.data, emphasis: on ? 'lit' : 'dim' } };
       return { ...n, className: on ? 'fm-lit' : 'fm-dim' };
     });
-  }, [changedNodes, diff, plan, planStep, laid, view, lit, groupFlow]);
+  }, [changedNodes, diff, plan, planStep, laid, view, lit, groupFlow, walkthrough, currentBox]);
 
   const marks = useMemo(() => (diff ? changeMarks(diff) : null), [diff]);
   // Only fade when this view has a change to show, and nothing else is being lit.
@@ -534,7 +623,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
 
   // "Show on map" for the change: tick the box, and fit what it touches, in Everything if need be.
   useEffect(() => {
-    if (!change || change.focusSeq === shownChange.current) return;
+    if (walkthrough || !change || change.focusSeq === shownChange.current) return;
     if (!showChange) {
       setShowChange(true);
       return;
@@ -559,12 +648,12 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     requestAnimationFrame(() => {
       if (present.length) void flow.fitView({ nodes: present.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.1, duration: 300 });
     });
-  }, [change, showChange, laid, view, showAll, shape, nodes, selected, flow]);
+  }, [change, showChange, laid, view, showAll, shape, nodes, selected, flow, walkthrough]);
 
   // "Show on map" from the chat: bring the step's boxes (or the whole plan's) into view, switching to
   // Everything when this view doesn't have them all.
   useEffect(() => {
-    if (!plan || !laid || !view || laidFor.current !== `${encode(view)}|${showAll}|${shape}`) return;
+    if (walkthrough || !plan || !laid || !view || laidFor.current !== `${encode(view)}|${showAll}|${shape}`) return;
     const asked = `${plan.sessionId}:${plan.focusSeq}`;
     if (shownPlan.current === asked) return;
     const numbers = plan.focusStep ? [plan.focusStep] : plan.plan.steps.map((_, i) => i + 1);
@@ -587,7 +676,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     requestAnimationFrame(() => {
       if (present.length) void flow.fitView({ nodes: present.map((n) => ({ id: n.id })), padding: 0.4, maxZoom: 1.1, duration: 300 });
     });
-  }, [plan, laid, view, showAll, shape, nodes, selected, flow]);
+  }, [plan, laid, view, showAll, shape, nodes, selected, flow, walkthrough]);
   const edges = useMemo<Edge[]>(() => {
     if (!laid) return [];
     if (laid.mode === 'groups') {
@@ -614,6 +703,12 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     });
   }, [laid, lit, view, groupFlow, diff, fading, changedGroups]);
 
+  const showStep = (index: number) => {
+    setStep(index);
+    const box = walkthrough?.steps[index];
+    if (box?.onMap) void flow.fitView({ nodes: [{ id: box.nodeId }], padding: BESIDE_PANEL, maxZoom: 1.1, duration: 300 });
+  };
+
   const routes = overview?.routes ?? [];
   const screens = overview?.screens ?? [];
   const totals = overview?.totals;
@@ -633,10 +728,11 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
   return (
     <div className="map-screen">
       <div className="map-toolbar">
-        {history.length > 0 && (
+        {history.length > 0 && !walkthrough && (
           <button
             className="secondary"
             onClick={() => {
+              leaveWalkthrough();
               setView(history[history.length - 1]);
               setHistory((h) => h.slice(0, -1));
             }}
@@ -649,6 +745,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           <button
             className="secondary"
             onClick={() => {
+              leaveWalkthrough();
               setHistory([]);
               setView({ kind: 'groups' });
             }}
@@ -660,6 +757,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         <select
           value={view ? encode(view) : ''}
           onChange={(e) => {
+            leaveWalkthrough();
             setHistory([]);
             setView(decode(e.target.value));
           }}
@@ -670,6 +768,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
               Around {laid?.mode === 'code' ? laid.graph.nodes.find((n) => n.id === view.id)?.name ?? 'one box' : 'one box'}
             </option>
           )}
+          {view?.kind === 'walkthrough' && <option value={encode(view)}>Walkthrough: {walkthrough?.title}</option>}
           {groups.length > 0 && <option value="groups">Groups overview ({groups.length})</option>}
           {screens.length > 0 && <option value="screens">Screens ({screens.length}) and the routes they call</option>}
           <option value="all">Everything{routes.length ? ` (${routes.length} routes)` : ''}</option>
@@ -712,13 +811,13 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           )}
         </select>
         <Search />
-        {change && (
+        {change && !walkthrough && (
           <label className="map-check" title={`Show what differs from ${change.base}: added, edited and removed, committed or not. Click a marked box to see its diff.`}>
             <input type="checkbox" checked={showChange} onChange={(e) => setShowChange(e.target.checked)} />
             Changes vs {change.base} ({change.diff.added.length + change.diff.changed.length + change.diff.removed.length})
           </label>
         )}
-        {plan && (
+        {plan && !walkthrough && (
           <span className="map-plan">
             <select
               value={planStep ?? ''}
@@ -782,7 +881,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         <button className={`secondary ${legend ? 'pressed' : ''}`} onClick={() => setLegend((v) => !v)}>
           Legend
         </button>
-        <UpdateButton />
+        <UpdateButton state={descriptions} />
         <button
           className="secondary"
           onClick={async () => {
@@ -795,6 +894,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         </button>
       </div>
 
+      <UpdateStatus state={descriptions} />
       {error && <p className="error map-message">{error}</p>}
 
       <div className="map-canvas">
@@ -808,6 +908,13 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             if (event.detail > 1) return;
             // A box the plan will create has nothing to open yet.
             if (n.type === 'planned') return;
+            // In a walkthrough a box's click goes to its step (the next one, if it has several).
+            if (walkthrough) {
+              const own = walkthrough.steps.flatMap((s, i) => (s.nodeId === n.id ? [i] : []));
+              if (own.length) showStep(own.find((i) => i > (step ?? -1)) ?? own[0]);
+              if (n.id !== 'missing-route') void request('selection.set', { nodeId: n.id });
+              return;
+            }
             setPlanStep(null);
             setFocused(null);
             // A box with changes opens its diff.
@@ -885,6 +992,17 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
             onDiff={(path) => void request('change.openDiff', { path })}
           />
         )}
+        {walkthrough && (
+          <WalkthroughPanel
+            walkthrough={walkthrough}
+            current={step}
+            onSelect={showStep}
+            onClose={() => {
+              setWalkthrough(null);
+              void request('walkthrough.close');
+            }}
+          />
+        )}
         {legend && <Legend frontend={screens.length > 0} schema={databases.length > 0} />}
         {loading && !laid && <p className="muted map-message">Laying out the map…</p>}
       </div>
@@ -948,16 +1066,20 @@ function accessLabel(reads: number, writes: number, calls: number): string {
   return parts.join(' · ') || `${calls} ${calls === 1 ? 'call' : 'calls'}`;
 }
 
+function useDescriptionsState(): DescriptionsState | null {
+  const [state, setState] = useState<DescriptionsState | null>(null);
+  useEffect(() => {
+    void request('descriptions.getState').then(setState);
+    return onEvent('descriptions.state', setState);
+  }, []);
+  return state;
+}
+
 /**
  * The Update button. Saving a file only updates the map's structure; this runs the AI on the boxes
  * that are new or changed since they were described, and nothing else.
  */
-function UpdateButton() {
-  const [state, setState] = useState<DescriptionsState | null>(null);
-  useEffect(() => {
-    request('descriptions.getState').then(setState);
-    return onEvent('descriptions.state', setState);
-  }, []);
+function UpdateButton({ state }: { state: DescriptionsState | null }) {
   if (!state) return null;
   const { outdated, running, detail } = state;
   return (

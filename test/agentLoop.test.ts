@@ -405,6 +405,15 @@ describe('records', () => {
 });
 
 describe('plan mode', () => {
+  it('can show a walkthrough, with no approval, since it only changes what is displayed', async () => {
+    script = [use(call('map_show', { title: 'Greeting', steps: [{ node_id: 'nope', note: 'Says hello.' }] })), say('Done.')];
+    const id = await agent.start('how does the greeting work?', 'medium', true);
+    await agent.whenIdle();
+    // Refused for the box, not for plan mode.
+    expect(results(1)[0].content).toContain('not boxes on the map: nope');
+    expect(agent.getSession(id)!.pending).toBeNull();
+  });
+
   const plan = (over: Record<string, unknown> = {}) =>
     call('exit_plan_mode', {
       summary: 'Say hi instead of hello.',

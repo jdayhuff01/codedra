@@ -63,13 +63,20 @@ export class MapReader {
     projectId: string,
     routeId: string | null,
     groupId: string | null = null,
-    frontend: { view?: 'screens' | null; screenId?: string | null; databaseId?: string | null } = {},
+    frontend: { view?: 'screens' | 'combined' | null; screenId?: string | null; databaseId?: string | null } = {},
   ): MapGraph {
     const groups = this.groups(projectId).groups;
     const base = { routeId: null, groupId: null, contextNodeIds: [] as string[], groups };
     if (frontend.databaseId) return { ...base, ...this.schemaGraph(projectId, frontend.databaseId), schemaView: frontend.databaseId };
     if (frontend.screenId) return { ...base, ...this.screenGraph(projectId, frontend.screenId), screenView: frontend.screenId };
     if (frontend.view === 'screens') return { ...base, ...this.screensGraph(projectId), screenView: 'screens' };
+    // Walkthroughs: the backend and the screens on one map.
+    if (frontend.view === 'combined') {
+      const backend = this.graph(projectId, null);
+      const screens = this.screensGraph(projectId);
+      const have = new Set(backend.nodes.map((n) => n.id));
+      return { ...backend, nodes: [...backend.nodes, ...screens.nodes.filter((n) => !have.has(n.id))], edges: [...backend.edges, ...screens.edges] };
+    }
     if (routeId) {
       const edges = (this.db.all(
         `SELECT DISTINCT ${EDGE_COLUMNS} FROM flow_steps fs JOIN edges e ON e.id = fs.edge_id WHERE fs.flow_id = ?`,

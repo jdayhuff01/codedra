@@ -10,6 +10,7 @@ import type { SettingsService } from './settings';
 import { readSnippet } from './source';
 import type { MapReader } from './store/mapReader';
 import type { ProjectRow, Store } from './store/store';
+import type { Walkthroughs } from './walkthrough';
 
 /** Everything that exists only when a folder is open. */
 export interface WorkspaceServices {
@@ -20,6 +21,7 @@ export interface WorkspaceServices {
   updater: IncrementalUpdater;
   agent: AgentService;
   changes: BranchChanges;
+  walkthroughs: Walkthroughs;
 }
 
 /** Things only the extension (VS Code UI) can do. */
@@ -161,6 +163,8 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     },
     'plan.getOverlay': () => workspace()?.agent.planOverlay() ?? null,
     'plan.hide': () => requireWorkspace().agent.hidePlan(),
+    'walkthrough.get': () => workspace()?.walkthroughs.current() ?? null,
+    'walkthrough.close': () => requireWorkspace().walkthroughs.close(),
     'agent.send': (payload) => requireWorkspace().agent.send(payload.sessionId, payload.text),
     'agent.stop': (payload) => requireWorkspace().agent.stop(payload.sessionId),
     'agent.answerPermission': (payload) => requireWorkspace().agent.answerPermission(payload.toolCallId, payload.answer),
