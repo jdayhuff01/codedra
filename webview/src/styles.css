@@ -325,7 +325,7 @@ table.routes td.method {
   width: 5em;
 }
 
-/* ---------- Code map (screen 5) ---------- */
+/* ---------- CodedraMap (screen 5) ---------- */
 
 :root {
   --fm-edge: var(--vscode-editorLineNumber-foreground, #888);
@@ -662,6 +662,12 @@ table.routes td.method {
   stroke-width: 2;
 }
 
+/* Dots showing the direction of flow (FlowEdge). */
+.fm-flow-dot { fill: var(--fm-edge-lit); pointer-events: none; }
+.fm-edge.screen-link .fm-flow-dot { fill: var(--fm-screen); }
+.fm-edge.kind-db-link .fm-flow-dot { fill: var(--fm-db); }
+body.vscode-reduce-motion .fm-flow-dot { display: none; }
+@media (prefers-reduced-motion: reduce) { .fm-flow-dot { display: none; } }
 .fm-edge.dim {
   opacity: 0.15;
 }

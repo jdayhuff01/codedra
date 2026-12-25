@@ -35,13 +35,13 @@ export class CodedraStatusBar implements vscode.Disposable {
       this.item.tooltip = 'Codedra is updating the map after code changes.';
     } else if (!state.hasMap) {
       this.item.text = '$(type-hierarchy) Codedra: no map';
-      this.item.tooltip = 'No code map for this workspace yet. Click to start.';
+      this.item.tooltip = 'No CodedraMap for this workspace yet. Click to start.';
     } else if (state.stale > 0) {
       this.item.text = `$(warning) Codedra: ${state.stale} to update`;
       this.item.tooltip = `${state.stale} boxes are new or changed since they were described. Click Update on the map (or run "Codedra: Update Descriptions") to describe them. Click to open the map.`;
     } else {
       this.item.text = '$(type-hierarchy) Codedra: up to date';
-      this.item.tooltip = 'Click to open the code map.';
+      this.item.tooltip = 'Click to open CodedraMap.';
     }
     this.item.show();
   }

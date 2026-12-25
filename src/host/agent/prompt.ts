@@ -27,7 +27,7 @@ export async function buildSystemPrompt(options: { root: string; projectName: st
     // no brief yet
   }
   if (brief.length > MAX_BRIEF_CHARS) brief = `${brief.slice(0, MAX_BRIEF_CHARS)}\n(cut; the full brief is in ${BRIEF_PATH})`;
-  const context = [`Project: ${options.projectName}`, brief ? redactSecrets(brief).text : '', `Code map:\n${options.mapSummary}`]
+  const context = [`Project: ${options.projectName}`, brief ? redactSecrets(brief).text : '', `CodedraMap:\n${options.mapSummary}`]
     .filter(Boolean)
     .join('\n\n');
   return [INSTRUCTIONS, context];

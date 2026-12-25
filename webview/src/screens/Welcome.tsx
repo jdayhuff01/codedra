@@ -49,7 +49,7 @@ export function Welcome({ nav }: { nav: Nav }) {
           <span className="card-title">{status.hasMap ? 'Open map' : 'Existing codebase'}</span>
           <span className="card-body">
             {status.hasMap
-              ? 'Open the code map for this workspace.'
+              ? 'Open CodedraMap for this workspace.'
               : 'Map the folder that is open in VS Code: its routes, functions and how data moves between them.'}
           </span>
         </button>

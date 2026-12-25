@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (Preview)
+
+- Dots flow along the arrows to show which way a request goes: through a whole route flow, and along whatever lights up when you click a box. They're hidden when reduced motion is on.
+- The code map is now called CodedraMap.
+
 ## 0.4.1 (Preview)
 
 - In a group's view, the list of changes shows only that group's changes.

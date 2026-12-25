@@ -55,7 +55,7 @@ const COMMAND_SHELL =
 const DEFINITIONS: readonly ToolDefinition[] = [
   {
     name: 'map_search',
-    description: 'Search the code map for routes, functions, screens and tables by name, route path or words in their descriptions. Returns box IDs for the other map tools. Usually the fastest way to find the code a request is about.',
+    description: 'Search CodedraMap for routes, functions, screens and tables by name, route path or words in their descriptions. Returns box IDs for the other map tools. Usually the fastest way to find the code a request is about.',
     properties: { query: text('Words that must all appear, e.g. "cancel order".') },
     required: ['query'],
     readOnly: true,

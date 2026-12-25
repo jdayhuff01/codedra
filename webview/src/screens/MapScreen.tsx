@@ -1,4 +1,4 @@
-// Screen 5: the code map (spec §2). React Flow canvas laid out by ELK. Views: the Groups overview
+// Screen 5: CodedraMap (spec §2). React Flow canvas laid out by ELK. Views: the Groups overview
 // (one box per feature group), Everything, one group, or one route's flow. Search, highlight of
 // everything connected to the selection, and a legend.
 import {
@@ -21,6 +21,7 @@ import { formatNumber } from '../format';
 import { arrowMarks, changeMarks, changeShape, changesInGroup, diffPathOf, groupCounts, withChange } from '../map/change';
 import { ChangePanel } from '../map/ChangePanel';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
+import { FlowEdge } from '../map/FlowEdge';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
   DB_BOX_HEIGHT,
@@ -43,6 +44,7 @@ import { onEvent, request } from '../rpc';
 
 // Not 'group': React Flow has a built-in node type with that name and its own styling.
 const nodeTypes = { code: CodeNode, featureGroup: GroupNode, screenBox: ScreenBox, databaseBox: DatabaseBox, table: TableNode, planned: PlannedNode };
+const edgeTypes = { flow: FlowEdge };
 
 type View =
   | { kind: 'groups' }
@@ -595,12 +597,16 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       }
       return laid.edges.map((e) => {
         const on = groupFlow.edges.has(e.id);
-        return { ...e, className: `${e.className} ${on ? 'lit' : 'dim'}`, zIndex: on ? 1 : 0 };
+        const edge = { ...e, className: `${e.className} ${on ? 'lit' : 'dim'}`, zIndex: on ? 1 : 0 };
+        return on ? flowing(edge) : edge;
       });
     }
     const changed = diff ? arrowMarks(diff) : null;
     return laid.edges.map((e) => {
-      const edge = toFlowEdge(e, lit, view?.kind === 'route');
+      const base = toFlowEdge(e, lit, view?.kind === 'route');
+      // Dots run along what's lit, and along a whole route flow. A removed call carries nothing.
+      const on = lit ? isLit(e, lit) : view?.kind === 'route' && !fading;
+      const edge = on && e.kind !== 'references' && e.kind !== 'navigates' && changed?.get(`${e.from}>${e.to}`) !== 'removed' ? flowing(base) : base;
       const mark = changed?.get(`${e.from}>${e.to}`);
       if (!mark) return fading ? { ...edge, className: `${edge.className} quiet` } : edge;
       const color = `var(--fm-change-${mark})`;
@@ -616,7 +622,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     return (
       <section className="app screen">
         <h1>No map yet</h1>
-        <p className="muted">Scan this workspace to build its code map.</p>
+        <p className="muted">Scan this workspace to build its CodedraMap.</p>
         <button onClick={() => nav.go('preflight')}>Scan workspace</button>
       </section>
     );
@@ -796,6 +802,7 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           nodes={shownNodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodeClick={(event, n) => {
             // The second click of a double-click: the double-click opens the code instead.
             if (event.detail > 1) return;
@@ -883,6 +890,11 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
       </div>
     </div>
   );
+}
+
+/** The same arrow with dots running along it (FlowEdge). */
+function flowing(e: Edge): Edge {
+  return { ...e, type: 'flow', data: { curve: e.type } };
 }
 
 function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge {
