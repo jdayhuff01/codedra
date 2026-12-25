@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (Preview)
 
 - A **Connect Claude Code** button in the sidebar, so you don't need the command palette. It greys out and reads "Already connected" once the server is running and Claude Code is set up.
 - The sidebar's **Inspector** view is now called **CodedraMap**.
