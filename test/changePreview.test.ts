@@ -272,3 +272,18 @@ export function dispatch(name, value) {
     expect(lastResults()[0]).toContain("That text isn't at line");
   });
 });
+
+it('compares a repository with a path too long for Windows once copied into storage', async () => {
+  // Short enough to commit, too long under the storage folder's baseline copy.
+  const long = path.join('cache', 'a'.repeat(100), `${'b'.repeat(100)}.bin`);
+  fs.mkdirSync(path.join(root, path.dirname(long)), { recursive: true });
+  fs.writeFileSync(path.join(root, long), 'x');
+  git(root, 'config', 'core.longpaths', 'true');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', 'cache');
+  git(root, 'push', '-q', 'origin', 'HEAD:main');
+  git(root, 'config', '--unset', 'core.longpaths');
+  fs.writeFileSync(path.join(root, 'src', 'orders.js'), ORDERS_AFTER);
+  await changes.refresh();
+  expect(changes.overlay()?.diff.added.map((b) => b.name)).toContain('round');
+});

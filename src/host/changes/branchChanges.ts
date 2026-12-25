@@ -175,7 +175,9 @@ export class BranchChanges {
     const env = { GIT_INDEX_FILE: index, GIT_LFS_SKIP_SMUDGE: '1' };
     try {
       await runGit(['read-tree', commit], { cwd: repo.top, env });
-      await runGit(['checkout-index', '-a', '-f', `--prefix=${dir.split(path.sep).join('/')}/`], { cwd: repo.top, env });
+      // The copy sits deep in the extension's storage: without long paths, Windows refuses the longer
+      // files, such as a committed Godot shader cache, and there is nothing to compare with.
+      await runGit(['-c', 'core.longpaths=true', 'checkout-index', '-a', '-f', `--prefix=${dir.split(path.sep).join('/')}/`], { cwd: repo.top, env });
     } finally {
       await fs.rm(index, { force: true });
     }

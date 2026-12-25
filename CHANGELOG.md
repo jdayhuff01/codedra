@@ -1,8 +1,13 @@
 # Changelog
 
+## 0.4.1 (Preview)
+
+- In a group's view, the list of changes shows only that group's changes.
+- Fixed on Windows: no changes showed on the map in a repository with very long file paths, such as a committed Godot shader cache.
+
 ## 0.4.0 (Preview)
 
-- Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them. In a group's view, the list shows only that group's changes.
+- Changes on the map are much easier to see: changed boxes have a coloured tab, border and glow, everything else fades, and a list of the changes lets you step through them.
 
 ## 0.3.0 (Preview)
 
