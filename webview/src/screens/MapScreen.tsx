@@ -15,13 +15,13 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit, Walkthrough } from '../../../src/shared/protocol';
+import type { ChangeOverlay, DescriptionsState, FeatureGroup, GroupsOverview, MapEdge, MapGraph, MapOverview, PlanOverlay, SearchHit, Walkthrough, WalkthroughStep } from '../../../src/shared/protocol';
 import type { Nav } from '../App';
 import { formatNumber } from '../format';
 import { arrowMarks, changeMarks, changeShape, changesInGroup, diffPathOf, groupCounts, withChange } from '../map/change';
 import { ChangePanel } from '../map/ChangePanel';
 import { CodeNode, type CodeFlowNode } from '../map/CodeNode';
-import { FlowEdge } from '../map/FlowEdge';
+import { FlowEdge, type Packet } from '../map/FlowEdge';
 import { connected, isLit, layout, layoutBoxes, linkedTo, visibleGraph, type Highlight } from '../map/graph';
 import {
   DB_BOX_HEIGHT,
@@ -694,19 +694,34 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
     return laid.edges.map((e) => {
       const base = toFlowEdge(e, lit, view?.kind === 'route');
       // Dots run along what's lit, and along a whole route flow. A removed call carries nothing.
-      const on = lit ? isLit(e, lit) : view?.kind === 'route' && !fading;
-      const edge = on && e.kind !== 'references' && e.kind !== 'navigates' && changed?.get(`${e.from}>${e.to}`) !== 'removed' ? flowing(base) : base;
+      // On a walkthrough's step, only the arrows bringing its data move.
+      const at = step === null ? undefined : walkthrough?.steps[step];
+      const packet = at && packetFor(e, at);
+      const on = at ? Boolean(packet) : lit ? isLit(e, lit) : view?.kind === 'route' && !fading;
+      const carries = packet || (e.kind !== 'references' && e.kind !== 'navigates');
+      const edge = on && carries && changed?.get(`${e.from}>${e.to}`) !== 'removed' ? flowing(base, packet) : base;
       const mark = changed?.get(`${e.from}>${e.to}`);
       if (!mark) return fading ? { ...edge, className: `${edge.className} quiet` } : edge;
       const color = `var(--fm-change-${mark})`;
       return { ...edge, className: `${edge.className} change-${mark}`, zIndex: 1, markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color } };
     });
-  }, [laid, lit, view, groupFlow, diff, fading, changedGroups]);
+  }, [laid, lit, view, groupFlow, diff, fading, changedGroups, walkthrough, step]);
+
+  const [walking, setWalking] = useState(false);
+  const [walkError, setWalkError] = useState<string | null>(null);
+  const walkThroughChanges = () => {
+    setWalking(true);
+    setWalkError(null);
+    request('walkthrough.uncommitted')
+      .catch((err: Error) => setWalkError(err.message))
+      .finally(() => setWalking(false));
+  };
 
   const showStep = (index: number) => {
     setStep(index);
-    const box = walkthrough?.steps[index];
-    if (box?.onMap) void flow.fitView({ nodes: [{ id: box.nodeId }], padding: BESIDE_PANEL, maxZoom: 1.1, duration: 300 });
+    const at = walkthrough?.steps[index];
+    // The box, and where its data comes from, so the whole trip is in view.
+    if (at?.onMap) void flow.fitView({ nodes: [...new Set([...at.path, at.nodeId])].map((id) => ({ id })), padding: BESIDE_PANEL, maxZoom: 1.1, duration: 300 });
   };
 
   const routes = overview?.routes ?? [];
@@ -811,6 +826,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
           )}
         </select>
         <Search />
+        <button
+          className="secondary"
+          disabled={walking}
+          onClick={walkThroughChanges}
+          title="The agent shows what you haven't committed yet, step by step. Uses your Anthropic API key."
+        >
+          {walking ? 'Starting…' : 'Walk me through uncommitted changes'}
+        </button>
         {change && !walkthrough && (
           <label className="map-check" title={`Show what differs from ${change.base}: added, edited and removed, committed or not. Click a marked box to see its diff.`}>
             <input type="checkbox" checked={showChange} onChange={(e) => setShowChange(e.target.checked)} />
@@ -894,6 +917,14 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
         </button>
       </div>
 
+      {walkError && (
+        <p className="error map-walk-error" role="alert">
+          {walkError}{' '}
+          <button className="link" onClick={() => setWalkError(null)}>
+            Dismiss
+          </button>
+        </p>
+      )}
       <UpdateStatus state={descriptions} />
       {error && <p className="error map-message">{error}</p>}
 
@@ -1011,8 +1042,24 @@ function MapCanvas({ nav, initialRouteId }: { nav: Nav; initialRouteId: string |
 }
 
 /** The same arrow with dots running along it (FlowEdge). */
-function flowing(e: Edge): Edge {
-  return { ...e, type: 'flow', data: { curve: e.type } };
+function flowing(e: Edge, packet?: Packet | null): Edge {
+  return packet
+    ? // Above the other arrows, so the packet isn't hidden.
+      { ...e, type: 'flow', zIndex: 2, data: { curve: e.type, packet } }
+    : { ...e, type: 'flow', data: { curve: e.type } };
+}
+
+/** The data this arrow carries on a walkthrough step, or null when it isn't on the way there. */
+function packetFor(e: MapEdge, step: WalkthroughStep): Packet | null {
+  for (let i = 1; i < step.path.length; i++) {
+    const [from, to] = [step.path[i - 1], step.path[i]];
+    const forward = e.from === from && e.to === to;
+    if (forward || (e.from === to && e.to === from)) {
+      const line = step.example?.replace(/\s+/g, ' ').trim() ?? '';
+      return { text: line.length > 28 ? `${line.slice(0, 27)}…` : line || null, reverse: !forward };
+    }
+  }
+  return null;
 }
 
 function toFlowEdge(e: MapEdge, lit: Highlight | null, routeView: boolean): Edge {

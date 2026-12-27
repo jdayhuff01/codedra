@@ -65,6 +65,14 @@ const show = (...names: string[]) => tools.show('A path', names.map((n) => ({ no
 const links = (w: Walkthrough) => w.steps.map((s) => s.link);
 
 describe('map_show', () => {
+  it('keeps each step\'s example data, and says which way it travelled', () => {
+    const [a, b] = [nodeId('createOrder'), map().edges.find((e) => e.from === nodeId('createOrder'))!.to];
+    tools.show('A path', [{ node_id: a, note: 'a' }, { node_id: b, note: 'b', example: ' { "id": 7 } ' }, { node_id: a, note: 'c' }]);
+    const steps = walkthroughs.current()!.steps;
+    expect(steps.map((s) => s.example)).toEqual([null, '{ "id": 7 }', null]);
+    expect(steps.map((s) => s.path)).toEqual([[], [a, b], [b, a]]);
+  });
+
   it('rejects unknown IDs by name, and shows nothing', () => {
     const r = tools.show('A path', [{ node_id: nodeId('createOrder'), note: 'a' }, { node_id: 'nope-1', note: 'b' }, { node_id: 'nope-2', note: 'c' }]);
     expect(r.isError).toBe(true);

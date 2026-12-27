@@ -90,10 +90,10 @@ const DEFINITIONS: readonly ToolDefinition[] = [
   },
   {
     name: 'map_show',
-    description: "Show the user how something works, on the map: it zooms to these boxes, fades the rest and numbers the steps, with your note beside each. Use it when they ask how something works. Follow the calls the map and the code show: a step with no arrow to or from an earlier step is marked \"not confirmed by the parser\". It changes only what is displayed.",
+    description: "Show the user how something works, on the map: it zooms to these boxes, fades the rest and numbers the steps, with your note and example data as a slide for each. Use it when they ask how something works. Follow the calls the map and the code show: a step with no arrow to or from an earlier step is marked \"not confirmed by the parser\". It changes only what is displayed.",
     properties: {
       title: text('A few words, e.g. "Placing an order".'),
-      steps: list('The steps in order. A box may appear more than once.', object('One step.', { node_id: text('A box ID.'), note: text('One plain sentence: what happens here and what data is passed.') }, ['node_id', 'note'])),
+      steps: list('The steps in order. A box may appear more than once.', object('One step.', { node_id: text('A box ID.'), note: text('One to three plain sentences: what happens here and what is done to the data.'), example: text('Example data arriving at this step, a few short lines such as JSON or a row. Make up realistic values, follow one example all the way through so the viewer sees it change, and never use real secrets or personal data.') }, ['node_id', 'note'])),
     },
     required: ['title', 'steps'],
     readOnly: true,
@@ -300,7 +300,7 @@ export function runMapTool(name: string, input: Record<string, unknown>, map: Ma
     case 'map_changes':
       return map.changes();
     case 'map_show':
-      return map.show(str('title'), input.steps as { node_id: string; note: string }[]);
+      return map.show(str('title'), input.steps as { node_id: string; note: string; example?: string }[]);
     default:
       return null;
   }

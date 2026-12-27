@@ -12,6 +12,7 @@ import { loadParsers } from './helpers';
 import { AgentStore } from '../src/host/store/agentStore';
 import { Store, type ProjectRow } from '../src/host/store/store';
 import type { AgentEffort, AgentSessionView } from '../src/shared/protocol';
+import { scanInto } from './helpers';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
@@ -144,6 +145,38 @@ function results(n: number): { content: string; is_error?: boolean }[] {
 }
 
 const edit = () => call('edit_file', { path: 'greet.js', old_text: "'hello'", new_text: "'hi'" });
+
+describe('walking through uncommitted changes', () => {
+  // The sample repo has no functions, so it gets one, committed, to be a box on the map.
+  const hail = "export function hail() {\n  return 'hello';\n}\n";
+  beforeEach(async () => {
+    fs.writeFileSync(path.join(root, 'hail.js'), hail);
+    git(root, 'add', '-A');
+    git(root, 'commit', '-qm', 'hail');
+    await scanInto(store, project.id, root, []);
+  });
+
+  it('sends the diff and the boxes it touches to an agent that cannot edit, without secrets', async () => {
+    fs.writeFileSync(path.join(root, 'hail.js'), hail.replace("'hello'", "'howdy'"));
+    fs.writeFileSync(path.join(root, '.env'), 'PASSWORD=hunter2\n');
+    script = [say('Done.')];
+    const id = await agent.walkThroughUncommitted('medium');
+    await agent.whenIdle();
+    const sent = JSON.stringify(requests[0].messages);
+    expect(sent).toContain('howdy');
+    expect(sent).toContain('hail.js (edited)');
+    expect(sent).toMatch(/- hail \(function\), ID /);
+    expect(sent).not.toContain('hunter2');
+    expect(view(id).mode).toBe('plan');
+    // The chat shows the question, not the diff.
+    expect(view(id).items.flatMap((i) => (i.kind === 'user' ? [i.text] : []))).toEqual(['Walk me through my uncommitted changes']);
+  });
+
+  it('says when there is nothing uncommitted', async () => {
+    await expect(agent.walkThroughUncommitted('medium')).rejects.toThrow('no uncommitted changes');
+    expect(requests).toHaveLength(0);
+  });
+});
 
 describe('a turn', () => {
   it('reads, then edits the user’s files on their branch', async () => {

@@ -43,6 +43,8 @@ export interface UiActions {
   updateDescriptions(): void;
   connectClaudeCode(): void;
   claudeCodeConnected(): boolean;
+  /** Brings the Agent view up, to show what it's doing. */
+  revealAgent(): void;
   descriptionsState(): DescriptionsState;
   /** Saves the context package and opens Claude Code on it, or copies it to the clipboard (spec screen 7). */
   sendHandoff(targetId: string, prompt: string): Promise<HandoffSent>;
@@ -169,6 +171,10 @@ export function createRouter(settings: SettingsService, workspace: () => Workspa
     'plan.hide': () => requireWorkspace().agent.hidePlan(),
     'walkthrough.get': () => workspace()?.walkthroughs.current() ?? null,
     'walkthrough.close': () => requireWorkspace().walkthroughs.close(),
+    'walkthrough.uncommitted': async () => {
+      await requireWorkspace().agent.walkThroughUncommitted(settings.agentEffort());
+      ui.revealAgent();
+    },
     'agent.send': (payload) => requireWorkspace().agent.send(payload.sessionId, payload.text),
     'agent.stop': (payload) => requireWorkspace().agent.stop(payload.sessionId),
     'agent.answerPermission': (payload) => requireWorkspace().agent.answerPermission(payload.toolCallId, payload.answer),

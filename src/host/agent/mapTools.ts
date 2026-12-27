@@ -9,6 +9,7 @@ import { LlmStore } from '../store/llmStore';
 import type { Store } from '../store/store';
 import type { ToolOutput } from './fileTools';
 import { resolveWalkthrough, type WalkthroughRequest } from '../walkthrough';
+import { redactSecrets } from './secrets';
 
 const MAX_SEARCH_HITS = 25;
 const MAX_LINKS = 25;
@@ -17,6 +18,9 @@ const MAX_SUMMARY_ROUTES = 150;
 
 const err = (content: string): ToolOutput => ({ content: `Error: ${content}`, isError: true });
 const ok = (content: string): ToolOutput => ({ content });
+/** A step's example data as it's shown: short, and with anything like an API key blanked. */
+const exampleText = (s: unknown): string | undefined =>
+  typeof s === 'string' && s.trim() ? redactSecrets(s.trim()).text.slice(0, 600) : undefined;
 const where = (file: string | null, start: number | null, end?: number | null): string =>
   file ? `${file}${start ? `:${start}${end && end !== start ? `-${end}` : ''}` : ''}` : '';
 const oneLine = (s: string | null, max = 160): string => {
@@ -283,14 +287,14 @@ export class MapTools {
   // ---- map_show ----
 
   /** Draws a path through the map, step by step. Only the display changes. */
-  show(title: string, steps: { node_id: string; note: string }[]): ToolOutput {
+  show(title: string, steps: { node_id: string; note: string; example?: string }[]): ToolOutput {
     if (!title.trim()) return err('title is required.');
     if (steps.length === 0) return err('a walkthrough needs at least one step.');
-    const request: WalkthroughRequest = { title: title.trim(), steps: steps.map((s) => ({ nodeId: s.node_id, note: s.note.trim() })) };
+    const request: WalkthroughRequest = { title: title.trim(), steps: steps.map((s) => ({ nodeId: s.node_id, note: s.note.trim(), example: exampleText(s.example) })) };
     const shown = resolveWalkthrough(this.reader, this.projectId, request);
     const unknown = shown.steps.filter((s) => !s.onMap).map((s) => s.nodeId);
     if (unknown.length) return err(`these IDs are not boxes on the map: ${unknown.join(', ')}. Use map_search to find the right ones.`);
-    this.display({ ...request, steps: shown.steps.map((s) => ({ nodeId: s.nodeId, note: s.note, name: s.name })) });
+    this.display({ ...request, steps: shown.steps.map((s) => ({ nodeId: s.nodeId, note: s.note, example: s.example ?? undefined, name: s.name })) });
     const lines = shown.steps.map((s, i) => {
       const mark =
         s.link === 'unconfirmed'

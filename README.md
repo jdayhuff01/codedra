@@ -110,7 +110,7 @@ On the map:
 
 ## Walkthroughs
 
-Ask the agent how something works ("How does placing an order work?") and it answers on the map as well as in chat. It opens the map, lights the path, fades everything else, numbers the steps and runs dots along the arrows. A panel lists each step with a short note: pick one, or use **Back** and **Next** (or the left and right arrow keys), and **Close** (or Escape) to get your map back.
+Ask the agent how something works ("How does placing an order work?") and it answers on the map as well as in chat. It opens the map, lights the path, fades everything else, numbers the steps and runs dots along the arrows. A panel lists each step with a short note. It plays like slides: **Play** moves through the steps, or pick one, or use **Back** and **Next** (or the left and right arrow keys). Each slide shows what happens there and example data, and a packet travels along the arrow that brings the data. The example data is made up by the agent to illustrate, not captured from your app. **Close** (or Escape) gets your map back.
 
 The steps are checked against the map, without an AI call:
 - A step that no arrow joins to an earlier one is marked **not confirmed by the parser**. No arrow is drawn for it.
@@ -118,6 +118,8 @@ The steps are checked against the map, without an AI call:
 - A screen's call made from inside one of its components is shown through that component.
 
 While a walkthrough is open, plan and change highlighting are hidden. A walkthrough only changes what's displayed, so it works in plan mode and needs no approval. It isn't saved: reloading VS Code closes it. Sessions started before this version don't have the tool, so start a new one.
+
+**Uncommitted changes:** click **Walk me through uncommitted changes** above the map, and the agent shows them as a walkthrough. It sends the diff (up to about 40,000 characters; files that may hold secrets are left out) to the model, uses your Anthropic API key, and runs in plan mode, so it can't change anything.
 
 ## Using the map from Claude Code (MCP)
 

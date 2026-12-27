@@ -1718,6 +1718,56 @@ button.agent-step:hover:not(:disabled) {
   font-size: 0.85em;
 }
 
+.map-slide {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: 6px;
+  max-height: 60%;
+  overflow-y: auto;
+  padding: 8px;
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: var(--radius);
+  background: var(--vscode-editor-background);
+  overflow-wrap: anywhere;
+  animation: map-slide-in 0.25s ease-out;
+}
+
+.map-slide p,
+.map-slide pre {
+  margin: 0;
+}
+
+.map-slide pre {
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.9em;
+}
+
+@keyframes map-slide-in {
+  from { opacity: 0; transform: translateX(12px); }
+}
+
+.fm-packet { pointer-events: none; }
+.fm-packet rect, .fm-packet circle { fill: var(--vscode-button-background); }
+.fm-packet text { fill: var(--vscode-button-foreground); font-family: var(--vscode-editor-font-family, monospace); font-size: 10px; }
+body.vscode-reduce-motion .fm-packet { display: none; }
+body.vscode-reduce-motion .map-slide { animation: none; }
+@media (prefers-reduced-motion: reduce) { .fm-packet { display: none; } .map-slide { animation: none; } }
+
+.map-walkthrough-controls button {
+  padding-inline: 8px;
+}
+
+.map-walkthrough-controls .muted {
+  white-space: nowrap;
+}
+
+.map-walk-error {
+  margin: 0;
+  padding: 4px 10px;
+}
+
 /* The legend opens over the walkthrough, not under it. */
 .map-walkthrough ~ .map-legend { z-index: 6; }
 

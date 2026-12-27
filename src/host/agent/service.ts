@@ -32,6 +32,7 @@ import type {
 import type { BranchChanges } from '../changes/branchChanges';
 import { checkLink, saveLink, type DiffEnd } from '../changes/mapDiff';
 import { initRepository, NoCommitsError, NotARepositoryError, openRepository } from '../changes/repository';
+import { describeUncommitted } from '../changes/uncommitted';
 import { LlmBadStreamError, LlmCancelledError, LlmClient, type StreamTransport, type Transport } from '../llm/client';
 import { AgentStore, type SessionRow } from '../store/agentStore';
 import { LlmStore } from '../store/llmStore';
@@ -182,7 +183,15 @@ export class AgentService {
     };
   }
 
-  async start(prompt: string, effort: AgentEffort, planFirst = false): Promise<string> {
+  /** A session that walks through what isn't committed. In plan mode, so it can't change anything. */
+  async walkThroughUncommitted(effort: AgentEffort): Promise<string> {
+    const { root, store, projectId, settings } = this.options;
+    if (!store.countNodes(projectId)) throw new Error('There is no map yet. Scan the workspace first.');
+    const context = await describeUncommitted({ root, store, projectId, secrets: new SecretFiles(settings.secretPatterns()) });
+    return this.start('Walk me through my uncommitted changes', effort, true, context);
+  }
+
+  async start(prompt: string, effort: AgentEffort, planFirst = false, context?: string): Promise<string> {
     const text = prompt.trim();
     if (!text) throw new Error('Describe what you want first.');
     this.requireFree();
@@ -205,7 +214,8 @@ export class AgentService {
         mode: planFirst ? 'plan' : 'build',
         budgetUsd: this.options.settings.budgetUsd(),
       });
-      this.sessions.addMessage(session.id, userMessage(text, planFirst ? PLAN_FIRST_NOTE : null));
+      const hidden = [planFirst && PLAN_FIRST_NOTE, context && note(context)].filter(Boolean).join('\n');
+      this.sessions.addMessage(session.id, userMessage(text, hidden || null));
       this.launch(session.id, llm);
       this.nameSession(session.id, text, llm);
       return session.id;

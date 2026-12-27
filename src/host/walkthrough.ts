@@ -6,7 +6,7 @@ import type { MapReader } from './store/mapReader';
 export interface WalkthroughRequest {
   title: string;
   /** `name` is kept from when it was shown, for a box a rescan has since removed. */
-  steps: { nodeId: string; note: string; name?: string }[];
+  steps: { nodeId: string; note: string; example?: string; name?: string }[];
 }
 
 const SCREEN_KINDS = new Set(['screen', 'component', 'app']);
@@ -18,17 +18,20 @@ export function resolveWalkthrough(reader: MapReader, projectId: string, request
   // The "No matching route" marker isn't a box anyone can be walked to.
   const boxes = new Map(graph.nodes.filter((n) => n.kind !== 'missing').map((n) => [n.id, n]));
   const lit = new Set<string>();
-  const earlier = new Set<string>();
+  const earlier: string[] = [];
 
   const steps: WalkthroughStep[] = request.steps.map((step, i) => {
     const box = boxes.get(step.nodeId);
-    const base = { nodeId: step.nodeId, note: step.note, name: box?.name ?? step.name ?? step.nodeId, onMap: Boolean(box), via: [] as string[] };
+    const base = {
+      nodeId: step.nodeId, note: step.note, example: step.example || null, name: box?.name ?? step.name ?? step.nodeId,
+      onMap: Boolean(box), via: [] as string[], path: [] as string[],
+    };
     if (!box) return { ...base, link: i === 0 ? 'start' : 'unconfirmed' };
-    const link = i === 0 ? { link: 'start' as const, via: [] } : join(graph.edges, step.nodeId, earlier);
+    const link = i === 0 ? { link: 'start' as const, via: [], path: [] } : join(graph.edges, step.nodeId, earlier);
     lit.add(step.nodeId);
-    earlier.add(step.nodeId);
+    earlier.push(step.nodeId);
     for (const v of link.via) lit.add(v);
-    return { ...base, link: link.link, via: link.via.map((v) => boxes.get(v)?.name ?? v) };
+    return { ...base, link: link.link, via: link.via.map((v) => boxes.get(v)?.name ?? v), path: link.path };
   });
 
   return {
@@ -42,26 +45,33 @@ export function resolveWalkthrough(reader: MapReader, projectId: string, request
 
 /**
  * How `id` joins the earlier steps: an arrow either way, or a call a screen makes from inside a component
- * it shows (the map draws that as screen → component → route).
+ * it shows (the map draws that as screen → component → route). The latest step that joins it wins, so the
+ * data is shown coming from the step just before wherever it can.
  */
-function join(edges: MapEdge[], id: string, earlier: Set<string>): { link: 'parser' | 'inferred' | 'unconfirmed' | 'start'; via: string[] } {
+function join(edges: MapEdge[], id: string, earlier: string[]): { link: 'parser' | 'inferred' | 'unconfirmed'; via: string[]; path: string[] } {
+  const latest = [...new Set([...earlier].reverse())].filter((other) => other !== id);
+  for (const other of latest) {
+    const direct = edges.filter((e) => (e.from === id && e.to === other) || (e.to === id && e.from === other));
+    if (direct.length) return { link: direct.every(isInferred) ? 'inferred' : 'parser', via: [], path: [other, id] };
+  }
   // A box that appears again is already joined.
-  if (earlier.has(id)) return { link: 'parser', via: [] };
-  const direct = edges.filter((e) => (e.from === id && earlier.has(e.to)) || (e.to === id && earlier.has(e.from)));
-  if (direct.length) return { link: direct.every(isInferred) ? 'inferred' : 'parser', via: [] };
+  if (earlier.includes(id)) return { link: 'parser', via: [], path: [] };
 
-  for (const other of earlier) {
+  for (const other of latest) {
     for (const [screen, target] of [[other, id], [id, other]]) {
       // Components under `screen`, nearest first, with the way down to each.
       const paths = new Map<string, string[]>([[screen, []]]);
       for (const [at, path] of paths) {
         const call = at !== screen && edges.find((e) => e.kind === 'http' && e.from === at && e.to === target);
-        if (call) return { link: isInferred(call) ? 'inferred' : 'parser', via: path };
+        if (call) {
+          const down = [screen, ...path, target];
+          return { link: isInferred(call) ? 'inferred' : 'parser', via: path, path: screen === other ? down : down.reverse() };
+        }
         for (const e of edges) if (e.kind === 'renders' && e.from === at && !paths.has(e.to)) paths.set(e.to, [...path, e.to]);
       }
     }
   }
-  return { link: 'unconfirmed', via: [] };
+  return { link: 'unconfirmed', via: [], path: [] };
 }
 
 /** The walkthrough on the map, if one is open. */

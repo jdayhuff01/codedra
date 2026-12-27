@@ -555,6 +555,8 @@ export interface RequestMap {
   /** The walkthrough the map is showing, checked against the map as it is now. */
   'walkthrough.get': { payload: void; result: Walkthrough | null };
   'walkthrough.close': { payload: void; result: void };
+  /** The agent walks through what isn't committed (uses the API key). */
+  'walkthrough.uncommitted': { payload: void; result: void };
   /** A message to a session. While the agent is working it is added at its next turn. */
   'agent.send': { payload: { sessionId: string; text: string }; result: void };
   'agent.stop': { payload: { sessionId: string }; result: void };
@@ -690,6 +692,10 @@ export interface WalkthroughStep {
   name: string;
   /** What happens at this step, in the agent's words. */
   note: string;
+  /** Example data arriving at this step, made up by the agent to illustrate. Null when it gave none. */
+  example: string | null;
+  /** The boxes the data travels through to get here, from an earlier step's to this one's. Empty when no arrow joins it. */
+  path: string[];
   /** False once a rescan has removed the box. */
   onMap: boolean;
   /**

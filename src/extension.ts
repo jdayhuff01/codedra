@@ -277,6 +277,7 @@ export function activate(context: vscode.ExtensionContext): void {
     descriptionsState,
     openSetup: () => show('setup'),
     revealMap: () => show('map'),
+    revealAgent: () => void vscode.commands.executeCommand(`${AgentViewProvider.viewId}.focus`),
     claudeAvailable,
     sendHandoff: async (targetId, prompt) => {
       const w = requireWs();
