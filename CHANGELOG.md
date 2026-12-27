@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (Preview)
 
 - **Walk me through uncommitted changes**, a button on the map: the agent shows what you haven't committed as a walkthrough. It runs read-only and uses your Anthropic API key.
 - Walkthroughs play like slides: each step shows what happens and example data (made up by the agent), a packet travels along the arrow that brings the data, and **Play** moves through the steps. Start a new agent or Claude Code session to get the example data.
